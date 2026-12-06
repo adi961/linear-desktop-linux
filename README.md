@@ -79,6 +79,17 @@ is stored in each browser rather than your account, so on Linux it can't take
 effect. This handler uses the same rules as linear.app, including leaving
 links the app itself sends to the browser where they are.
 
+## Notifications
+
+Linear's notifications appear as desktop notifications while the app runs,
+except while a Linear window is focused (as on macOS and Windows). Closing the
+window quits the app, so nothing arrives until it's started again. Check
+Linear's settings (Notifications) for which kinds go to the desktop; that's
+separate from mobile.
+
+Missing one? `~/.config/Linear/logs/linux-notifications.log` lists every
+notification Linear sent to the app and whether it was shown.
+
 ## Sandbox
 
 Linear runs with Chromium's sandbox, and refuses to start with it turned off.

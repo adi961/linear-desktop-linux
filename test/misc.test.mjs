@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -70,4 +70,25 @@ test('child environment drops Electron variables and restores the desktop', () =
     ORIGINAL_XDG_CURRENT_DESKTOP: 'sway',
   });
   assert.deepEqual(env, { PATH: '/bin', XDG_CURRENT_DESKTOP: 'sway' });
+});
+
+test('notification log: outcome per notification, trimmed when large', () => {
+  const { entry, append } = require('../src/app/notification-log.js');
+  const at = new Date('2026-12-06T10:00:00Z');
+  assert.equal(entry({ title: 'Mention in\nABC-1' }, false, at), '2026-12-06T10:00:00.000Z shown: Mention in ABC-1\n');
+  assert.match(entry({ title: 'x' }, true, at), / suppressed \(Linear window focused\): x/);
+  assert.match(entry({ title: 'x', forcedPush: true }, true, at), / shown \[test\]: x/);
+  assert.match(entry({ title: 'x', presentation: { notification: false } }, false, at), / no popup/);
+  assert.match(entry({ title: 'x', isWorkbenchNotification: true }, true, at), / shown unless the agent workbench is open/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'linear-notes-'));
+  try {
+    const file = join(dir, 'logs', 'n.log');
+    const line = `${'y'.repeat(1023)}\n`;
+    for (let i = 0; i < 300; i++) append(file, line);
+    const size = readFileSync(file).length;
+    assert.ok(size < 300 * 1024 && size > 100 * 1024, String(size));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

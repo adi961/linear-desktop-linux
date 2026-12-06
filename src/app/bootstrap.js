@@ -26,6 +26,9 @@ links.refresh();
 links.watchForTakeover();
 require('./menu.js').install();
 
+// A local record of the notifications Linear pushes, for "why didn't I get it".
+require('./notification-log.js').install();
+
 // Wayland takes the icon from the desktop entry; X11 needs it on the window.
 app.on('browser-window-created', (_event, win) => win.setIcon(ICON_PATH));
 app.whenReady().then(() => startUpdateCheck(ICON_PATH));

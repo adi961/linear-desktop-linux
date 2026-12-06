@@ -1,6 +1,6 @@
 {
   "name": "linear-desktop-linux",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Repackages the official Linear desktop app (Windows build) for Linux",
   "license": "MIT",
