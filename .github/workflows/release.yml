@@ -1,5 +1,6 @@
-# Publishes the builder that get.sh downloads. The release contains only this
-# project's code and its npm dependencies, never Linear's app.
+# Publishes the builder that get.sh downloads: this project's code, its npm
+# dependencies and node-pty compiled for Linux (for Linear's local terminal).
+# Never Linear's app.
 name: release
 
 on:
@@ -10,7 +11,27 @@ permissions:
   contents: write
 
 jobs:
+  node-pty:
+    strategy:
+      matrix:
+        # Ubuntu 22.04: the binaries work with glibc 2.35 and newer.
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: scripts/build-node-pty.sh
+      - run: node test/node-pty-smoke.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: node-pty-${{ matrix.runner }}
+          path: vendor/
+          if-no-files-found: error
+
   release:
+    needs: node-pty
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -21,6 +42,13 @@ jobs:
           cache: pnpm
       - name: Tag matches package.json
         run: test "${GITHUB_REF_NAME}" = "v$(node -p 'require("./package.json").version')"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: node-pty-*
+          path: vendor/
+          merge-multiple: true
+      - name: node-pty for both architectures
+        run: test -f vendor/node-pty-linux-x64/build/Release/pty.node && test -f vendor/node-pty-linux-arm64/build/Release/pty.node
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - run: pnpm package-builder

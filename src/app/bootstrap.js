@@ -3,7 +3,7 @@
 // Entry point of the repackaged app (package.json "main"). Sets up the Linux
 // desktop integration that doesn't need to hook into Linear's code, then
 // starts Linear's main process. The hooks into Linear's code (terminal
-// launcher, unread badge, menu) are build-time patches; see
+// launcher, unread badge, updater) are build-time patches; see
 // scripts/lib/patches.mjs.
 
 const path = require('node:path');
@@ -19,8 +19,12 @@ const features = new Set(app.commandLine.getSwitchValue('enable-features').split
 features.add('WaylandWindowDecorations').add('GlobalShortcutsPortal');
 app.commandLine.appendSwitch('enable-features', [...features].join(','));
 
-// State of "Open Linear Links in This App" for the first application menu.
-require('./links.js').refresh();
+// "Open Linear Links in This App" in the File menu, with its current state,
+// and a notice when the browser takes web links back.
+const links = require('./links.js');
+links.refresh();
+links.watchForTakeover();
+require('./menu.js').install();
 
 // Wayland takes the icon from the desktop entry; X11 needs it on the window.
 app.on('browser-window-created', (_event, win) => win.setIcon(ICON_PATH));

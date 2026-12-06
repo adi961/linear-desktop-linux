@@ -20,5 +20,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
-      - run: shellcheck get.sh packaging/install.sh packaging/appimage/AppRun scripts/package-builder.sh test/e2e/*.sh
+      - run: scripts/build-node-pty.sh && node test/node-pty-smoke.mjs
+      - run: shellcheck get.sh packaging/install.sh packaging/appimage/AppRun packaging/linear-links scripts/*.sh test/e2e/*.sh
       - run: pnpm package-builder

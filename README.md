@@ -7,8 +7,9 @@ Linear's code lacks.
 
 Because it runs Linear's own desktop code, you get the real app: native
 notifications that open the issue when clicked, tabs, the global command menu,
-`linear://` links, the unread badge, and starting coding agents (amp, claude,
-codex, opencode) in a terminal. Web wrappers around linear.app miss these,
+`linear://` links, the unread badge, starting coding agents (amp, claude,
+codex, opencode) in a terminal, and Linear's local coding sessions with their
+built-in terminal. Web wrappers around linear.app miss these,
 notifications included.
 
 Not affiliated with or endorsed by Linear. See [Licensing](#licensing).
@@ -65,6 +66,13 @@ everything else goes on to your browser, unchanged. Turning it off, or
 uninstalling, hands web links back to that browser. To see where a link would
 open: `~/.local/share/linear-desktop/linear-links --explain <url>`.
 
+Chrome, Chromium, Brave and Edge then show "not your default browser", and
+accepting that hands web links back to them. When you turn link handling on,
+Linear offers to stop the browser asking (a browser policy,
+`DefaultBrowserSettingEnabled: false`; needs your password once). If links get
+taken back anyway, Linear tells you, and clicking the notification switches
+them back.
+
 Why not Linear's own "open in desktop app" setting? linear.app only hands links
 to the desktop app when the browser reports macOS or Windows, and the setting
 is stored in each browser rather than your account, so on Linux it can't take
@@ -98,6 +106,7 @@ Needs Node.js 20.12+ and pnpm.
 
 ```sh
 pnpm install
+scripts/build-node-pty.sh     # optional: Linear's local terminal (needs a C++ toolchain)
 pnpm build                    # or: pnpm build --appimage, --arch arm64, --help
 ./dist/linear-<version>-linux-x64/install.sh             # per user
 sudo ./dist/linear-<version>-linux-x64/install.sh --system
@@ -112,6 +121,7 @@ sudo ./dist/linear-<version>-linux-x64/install.sh --system
 | Patches to Linear's minified main process: literal before/after pairs, each must match exactly once or the build fails | `scripts/lib/patches.mjs` |
 | Linux modules packed into the app at `/linux` | `src/app/` |
 | Install script, desktop entry, AppImage launcher, link handler | `packaging/` |
+| `node-pty` for Linear's local terminal, compiled for Linux | `scripts/build-node-pty.sh` → `vendor/` |
 
 What the patches change on Linux (macOS and Windows code is untouched):
 
@@ -125,14 +135,19 @@ What the patches change on Linux (macOS and Windows code is untouched):
   restored next launch, as on Windows.
 - **Updater**: off, replaced by the update notification
   (`src/app/update-check.js`).
-- **Menu**: adds **File → Open Linear Links in This App**
-  (`src/app/menu.js`, `src/app/links.js`).
 
 `src/app/bootstrap.js` also turns on Wayland window decorations and the
-GlobalShortcuts portal, and sets the window icon.
+GlobalShortcuts portal, sets the window icon, and adds **File → Open Linear
+Links in This App** to Linear's menu (`src/app/menu.js`, `src/app/links.js`).
+
+Linear's local terminal needs `node-pty`, which Linear's Windows build doesn't
+include. The release ships it compiled for Linux x64 and arm64
+(`scripts/build-node-pty.sh`; MIT licensed). A build without it hides the
+terminal rather than offering one that can't start.
 
 Not ported: macOS-only features (trackpad haptics, force press, swipe
-navigation, the `screencapture` screenshot tool).
+navigation, app activation, the `screencapture` screenshot tool, opening
+folders in other apps).
 
 ## Licensing
 

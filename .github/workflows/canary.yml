@@ -23,6 +23,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: scripts/build-node-pty.sh
       - name: Build the latest Linear (with AppImage)
         run: pnpm build --appimage
       - name: Install with get.sh in clean containers

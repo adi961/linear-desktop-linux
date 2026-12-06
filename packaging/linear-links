@@ -5,7 +5,15 @@
 #   linear-links --explain URL  print where URL would open, without opening it
 #   linear-links --enable APP   handle http/https links from now on; APP starts Linear
 #   linear-links --disable      give http/https links back to the previous browser
-#   linear-links --status       print "on" or "off" (on: http/https links come here)
+#   linear-links --status       print "on", "off", or "taken-over" (turned on, but
+#                               another app, e.g. the browser, took web links back)
+#
+#   Chromium-based browsers ask to be the default again once this handles web
+#   links, and taking that offer turns link handling off. A browser policy
+#   stops them asking (needs root; Chrome, Chromium, Brave and Edge):
+#   linear-links --browser                        the browser other links go to (.desktop id)
+#   linear-links --browser-policy-status          "set", "unset" or "unsupported"
+#   linear-links --install-browser-policy BROWSER BROWSER is a .desktop id; run as root
 #
 # Why: linear.app only hands links to the desktop app on macOS and Windows (it
 # checks navigator.platform), so on Linux links from Slack, mail or a terminal
@@ -42,8 +50,42 @@ die() { printf 'linear-links: %s\n' "$*" >&2; exit 1; }
 # Prints a value from the config; nothing if there's no config yet.
 config_value() { [ ! -f "$config" ] || sed -n "s/^$1=//p" "$config"; }
 
-is_on() {
-  [ -f "$config" ] && [ "$(xdg-mime query default x-scheme-handler/https 2>/dev/null)" = "$desktop_id" ]
+status() {
+  [ -f "$config" ] || { echo off; return; }
+  if [ "$(xdg-mime query default x-scheme-handler/https 2>/dev/null)" = "$desktop_id" ]; then
+    echo on
+  else
+    echo taken-over
+  fi
+}
+
+# Where a browser reads its managed policies (by its .desktop id).
+POLICY_FILE=linear-desktop-links.json
+policy_dir() {
+  case "$1" in
+    google-chrome*) echo /etc/opt/chrome/policies/managed ;;
+    chromium*) echo /etc/chromium/policies/managed ;;
+    brave-browser*) echo /etc/brave/policies/managed ;;
+    microsoft-edge*) echo /etc/opt/edge/policies/managed ;;
+    *) return 1 ;;
+  esac
+}
+
+browser_policy_status() {
+  dir=$(policy_dir "$(config_value browser)") || { echo unsupported; return; }
+  if [ -f "$dir/$POLICY_FILE" ]; then echo set; else echo unset; fi
+}
+
+# DefaultBrowserSettingEnabled=false: the browser never asks to be the
+# default (and hides its own "make default" button; links still reach it
+# through this handler).
+install_browser_policy() {
+  [ "$(id -u)" = 0 ] || die "run as root, e.g. sudo linear-links --install-browser-policy $1"
+  dir=$(policy_dir "$1") || die "no known policy location for $1"
+  mkdir -p "$dir"
+  printf '{ "DefaultBrowserSettingEnabled": false }\n' > "$dir/$POLICY_FILE"
+  chmod 644 "$dir/$POLICY_FILE"
+  echo "$1 will no longer ask to be the default browser (restart it to apply)."
 }
 
 # Prints "app <linear:// URL>" or "browser <URL>".
@@ -150,7 +192,10 @@ case "${1:-}" in
   --explain) [ $# -eq 2 ] || die "usage: linear-links --explain URL"; route "$2" ;;
   --enable) [ $# -eq 2 ] || die "usage: linear-links --enable <linear command>"; enable_links "$2" ;;
   --disable) disable_links ;;
-  --status) if is_on; then echo on; else echo off; fi ;;
+  --status) status ;;
+  --browser) config_value browser ;;
+  --browser-policy-status) browser_policy_status ;;
+  --install-browser-policy) [ $# -eq 2 ] || die "usage: linear-links --install-browser-policy BROWSER.desktop"; install_browser_policy "$2" ;;
   -h|--help|'') sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' ;;
   -*) die "unknown option: $1" ;;
   *) open_url "$1" ;;

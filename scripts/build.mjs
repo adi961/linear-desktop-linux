@@ -16,13 +16,13 @@
 // WebAssembly, so no system tools are needed. The result is assembled in a staging directory and
 // swapped into place, so a failed build never leaves a half-written output.
 
-import { cp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { createPackage, extractAll } from '@electron/asar';
+import { createPackageWithOptions, extractAll } from '@electron/asar';
 import { flipFuses, FuseV1Options, FuseVersion } from '@electron/fuses';
-import { applyPatches } from './lib/patches.mjs';
+import { applyPatches, HIDE_LOCAL_TERMINAL_PATCH } from './lib/patches.mjs';
 import { detectElectronVersion, fetchElectron, fetchInstaller } from './lib/sources.mjs';
 import { buildAppImage, checkAppImagePrerequisites } from './lib/appimage.mjs';
 import { extract } from './lib/seven-zip.mjs';
@@ -90,9 +90,27 @@ async function extractIcons(exe, dir) {
   return icons;
 }
 
+// Linear's local terminal needs node-pty, which its Windows build doesn't
+// include. Adds our Linux build of it (scripts/build-node-pty.sh) when there
+// is one for the target; otherwise hides the terminal. Returns what it did.
+async function addNodePty({ wanted, arch, dir }) {
+  const vendored = join(ROOT, 'vendor', `node-pty-linux-${arch}`);
+  if (!(await stat(vendored).catch(() => null))) {
+    const preload = join(dir, 'out', 'preload', 'index.js');
+    const { source } = applyPatches(await readFile(preload, 'utf8'), [HIDE_LOCAL_TERMINAL_PATCH]);
+    await writeFile(preload, source);
+    log(`no node-pty for linux-${arch} (run scripts/build-node-pty.sh): the local terminal is hidden`);
+    return 'hidden';
+  }
+  const { version } = JSON.parse(await readFile(join(vendored, 'package.json'), 'utf8'));
+  if (version !== wanted) log(`note: Linear wants node-pty ${wanted}, bundling ${version}`);
+  await cp(vendored, join(dir, 'node_modules', 'node-pty'), { recursive: true });
+  return `node-pty ${version}`;
+}
+
 // Patches Linear's app.asar and adds the Linux modules. Returns the applied
-// patch ids.
-async function buildAppAsar({ source, icon, version, dir, output }) {
+// patch ids and how the local terminal is handled.
+async function buildAppAsar({ source, icon, version, arch, dir, output }) {
   extractAll(source, dir);
   const pkgPath = join(dir, 'package.json');
   const pkg = JSON.parse(await readFile(pkgPath, 'utf8'));
@@ -105,13 +123,17 @@ async function buildAppAsar({ source, icon, version, dir, output }) {
   await writeFile(mainPath, patched);
   log(`applied ${applied.length} patches: ${applied.join(', ')}`);
 
+  const wantedPty = pkg.optionalDependencies?.['node-pty'];
+  const localTerminal = wantedPty ? await addNodePty({ wanted: wantedPty, arch, dir }) : 'not used';
+
   await cp(join(ROOT, 'src', 'app'), join(dir, 'linux'), { recursive: true, filter: (f) => !f.endsWith('package.json') });
   await cp(icon, join(dir, 'linux', 'icon.png'));
   // desktopName: Electron's Wayland app_id, the xdg-settings protocol handler
   // and the launcher badge (application://linear.desktop) all use it.
   await writeFile(pkgPath, JSON.stringify({ ...pkg, main: './linux/bootstrap.js', desktopName: `${APP_ID}.desktop` }, null, 2));
-  await createPackage(dir, output);
-  return applied;
+  // Native modules go next to the archive (app.asar.unpacked), loaded from disk.
+  await createPackageWithOptions(dir, output, { unpack: '*.node' });
+  return { patches: applied, localTerminal };
 }
 
 // Fuses match Linear's own build (no ELECTRON_RUN_AS_NODE, NODE_OPTIONS or
@@ -121,6 +143,9 @@ async function assembleRuntime({ electronZip, appAsar, dir }) {
   await rm(join(dir, 'resources', 'default_app.asar'), { force: true });
   await rename(join(dir, 'electron'), join(dir, APP_ID));
   await rename(appAsar, join(dir, 'resources', 'app.asar'));
+  if (await stat(`${appAsar}.unpacked`).catch(() => null)) {
+    await rename(`${appAsar}.unpacked`, join(dir, 'resources', 'app.asar.unpacked'));
+  }
   await flipFuses(join(dir, APP_ID), {
     version: FuseVersion.V1,
     [FuseV1Options.RunAsNode]: false,
@@ -171,16 +196,17 @@ async function build(opts) {
     const appAsar = join(work, 'app.asar');
     const prepareApp = async () => {
       const icons = await extractIcons(win.exe, join(work, 'icons'));
-      const patches = await buildAppAsar({
+      const app = await buildAppAsar({
         source: win.asar,
         icon: icons[256],
         version: installer.version,
+        arch: opts.arch,
         dir: join(work, 'asar'),
         output: appAsar,
       });
-      return { icons, patches };
+      return { icons, ...app };
     };
-    const [electronZip, { icons, patches }] = await allOrFirstError([
+    const [electronZip, { icons, patches, localTerminal }] = await allOrFirstError([
       fetchElectron({ version: electronVersion, arch: opts.arch, cacheDir: opts.cache }),
       prepareApp(),
     ]);
@@ -188,7 +214,7 @@ async function build(opts) {
     log('assembling the Linux app');
     await assembleRuntime({ electronZip, appAsar, dir: join(stage, 'app') });
     await writeIntegrationFiles({ icons, dir: stage });
-    const info = { linearVersion: installer.version, electronVersion, arch: opts.arch, patches };
+    const info = { linearVersion: installer.version, electronVersion, arch: opts.arch, patches, localTerminal };
     await writeFile(join(stage, 'BUILD-INFO.json'), JSON.stringify(info, null, 2) + '\n');
 
     const stagedAppImage = join(work, `${name}.AppImage`);

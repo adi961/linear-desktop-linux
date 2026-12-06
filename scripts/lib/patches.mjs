@@ -32,20 +32,14 @@ export const MAIN_PATCHES = [
   {
     id: 'terminal-linux-open-script',
     description: 'Open the generated script in a Linux terminal instead of `open -a`',
-    before: 'static openScript({{script}},{{app}}){return new Promise({{r}}=>{(0,{{cp}}.execFile)(`open`',
-    after: 'static openScript({{script}},{{app}}){if(process.platform===`linux`)return require("../../linux/terminal.js").openScript({{script}},{{app}});return new Promise({{r}}=>{(0,{{cp}}.execFile)(`open`',
+    before: 'static openScript({{script}},{{app}}){',
+    after: 'static openScript({{script}},{{app}}){if(process.platform===`linux`)return require("../../linux/terminal.js").openScript({{script}},{{app}});',
   },
   {
     id: 'badge-linux',
     description: 'Show the unread badge in the Linux launcher',
     before: 'function {{fn}}({{badge}}){if(process.platform===`darwin`){{electron}}.app.dock?.setBadge(',
     after: 'function {{fn}}({{badge}}){if(process.platform===`linux`){require("../../linux/badge.js").setBadge({{badge}});return}if(process.platform===`darwin`){{electron}}.app.dock?.setBadge(',
-  },
-  {
-    id: 'menu-linux',
-    description: 'Add the Linux items (e.g. "Open Linear Links in This App") to the application menu',
-    before: '{{electron}}.Menu.setApplicationMenu({{electron}}.Menu.buildFromTemplate({{template}}({{electron}}.app,{{state}})))',
-    after: '{{electron}}.Menu.setApplicationMenu({{electron}}.Menu.buildFromTemplate((process.platform===`linux`?require("../../linux/menu.js").addLinuxItems:(t=>t))({{template}}({{electron}}.app,{{state}}))))',
   },
   {
     id: 'updater-disable-linux',
@@ -60,6 +54,16 @@ export const MAIN_PATCHES = [
     after: '{{isMac}}=process.platform===`darwin`,{{isWindows}}=process.platform===`win32`||process.platform===`linux`,{{width}}=1280,',
   },
 ];
+
+// Applied to the preload script (out/preload/index.js) only when the build
+// has no node-pty for the target: hides Linear's local terminal on Linux
+// rather than offering one that fails to start.
+export const HIDE_LOCAL_TERMINAL_PATCH = {
+  id: 'hide-local-terminal-linux',
+  description: 'Hide the local terminal on Linux (no node-pty in this build)',
+  before: 'localTerminal:process.platform===`darwin`||process.platform===`linux`?{{bridge}}:void 0',
+  after: 'localTerminal:process.platform===`darwin`?{{bridge}}:void 0',
+};
 
 const PLACEHOLDER = /\{\{(\w+)\}\}/g;
 const IDENTIFIER = '[\\w$]+';

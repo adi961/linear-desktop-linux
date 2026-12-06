@@ -108,7 +108,7 @@ if [ "$mode" = user ]; then
   case "$open_links" in
     yes) "$links" --enable "$app_dir/linear" ;;
     no) "$links" --disable ;;
-    keep) [ "$("$links" --status)" = off ] || "$links" --enable "$app_dir/linear" >/dev/null ;;
+    keep) [ "$("$links" --status)" != on ] || "$links" --enable "$app_dir/linear" >/dev/null ;;
   esac
 fi
 

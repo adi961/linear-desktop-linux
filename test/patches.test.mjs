@@ -2,15 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import vm from 'node:vm';
-import { applyPatches, MAIN_PATCHES, PatchError } from '../scripts/lib/patches.mjs';
+import { dirname, join } from 'node:path';
+import { applyPatches, HIDE_LOCAL_TERMINAL_PATCH, MAIN_PATCHES, PatchError } from '../scripts/lib/patches.mjs';
 
 // Synthetic stand-in for Linear's minified main process: the same code shapes
 // at every patch site, with different identifiers, so the patched result can
 // be executed.
 const FIXTURE = [
-  'const _={app:{dock:{setBadge(){throw Error(`dock used on linux`)}}},Menu:{setApplicationMenu(m){_.menu=m},buildFromTemplate(t){return t}}};',
-  'function uR(a,r){return[{label:`File`,submenu:[{label:`New Window`}]}]}',
-  'function kH(r){_.Menu.setApplicationMenu(_.Menu.buildFromTemplate(uR(_.app,r)))}',
+  'const _={app:{dock:{setBadge(){throw Error(`dock used on linux`)}}}};',
   'const l={execFile(){throw Error(`macOS open used on linux`)}};',
   'var aB,TH=process.platform===`darwin`,EH=process.platform===`win32`,DH=1280,OH=800;',
   'function qH(e){if(process.platform===`darwin`)_.app.dock?.setBadge(``+(e||``));else if(process.platform===`win32`){}}',
@@ -21,7 +20,7 @@ const FIXTURE = [
   'UV=class extends BV{};',
   'var WV=class e{static async run(){if(process.platform!==`darwin`&&process.platform!==`win32`)return{success:!1,error:`Terminal commands are only supported on macOS and Windows`};return{success:!0}}',
   'static create(e,t){if(process.platform===`win32`)return new UV(e,t);if(process.platform===`darwin`)return new VV(e,t);throw Error(`Unsupported platform for terminal launch: ${process.platform}`)}};',
-  'module.exports={TH,EH,qH,Upd,VV,UV,WV,kH,electron:_};',
+  'module.exports={TH,EH,qH,Upd,VV,UV,WV};',
 ].join('');
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -32,7 +31,6 @@ function load(source, platform) {
   const calls = [];
   const linuxModules = {
     '../../linux/badge.js': { setBadge: (v) => calls.push(['setBadge', v]) },
-    '../../linux/menu.js': { addLinuxItems: (t) => (t[0].submenu.push({ label: 'linux item' }), t) },
     '../../linux/terminal.js': {
       getInstalledTerminalApps: () => [{ id: 'foot', name: 'foot' }],
       openScript: async (script, app) => (calls.push(['openScript', script, app]), { success: true }),
@@ -61,8 +59,6 @@ test('patched code takes the Linux branches on linux', async () => {
   assert.deepEqual(m.calls.at(-1), ['openScript', '/tmp/x.command', 'foot']);
   assert.deepEqual(plain(await m.WV.run()), { success: true });
   assert.ok(m.WV.create({}, '/tmp') instanceof m.VV, 'Linux should use the POSIX launcher');
-  m.kH({});
-  assert.deepEqual(plain(m.electron.menu[0].submenu.map((i) => i.label)), ['New Window', 'linux item']);
 });
 
 test('patched code is unchanged on macOS and Windows', () => {
@@ -72,8 +68,6 @@ test('patched code is unchanged on macOS and Windows', () => {
   assert.deepEqual(plain(mac.VV.getInstalledTerminalApps()), [{ id: 'mac' }]);
   assert.ok(mac.WV.create({}, '/tmp') instanceof mac.VV);
   assert.equal(new mac.Upd().autoUpdateDisabled, false);
-  mac.kH({});
-  assert.deepEqual(plain(mac.electron.menu[0].submenu.map((i) => i.label)), ['New Window']);
 
   const win = load(source, 'win32');
   assert.equal(win.EH, true);
@@ -122,4 +116,19 @@ const real = process.env.LINEAR_MAIN_JS;
 test('patches apply to the real Linear bundle', { skip: !real || !existsSync(real) }, () => {
   const { source } = applyPatches(readFileSync(real, 'utf8'));
   new vm.Script(source, { filename: 'index.js' }); // must still parse
+});
+
+test('without node-pty, the local terminal is hidden on Linux only', () => {
+  const preload = 'v={localTerminal:process.platform===`darwin`||process.platform===`linux`?u:void 0,platform:process.platform}';
+  const { source } = applyPatches(preload, [HIDE_LOCAL_TERMINAL_PATCH]);
+  const bridge = (platform) => vm.runInNewContext(`(${source.slice(2)})`, { process: { platform }, u: 'terminal' }).localTerminal;
+  assert.equal(bridge('linux'), undefined);
+  assert.equal(bridge('darwin'), 'terminal');
+});
+
+const realPreload = real && join(dirname(real), '..', 'preload', 'index.js');
+test('the local terminal patch applies to the real preload', { skip: !realPreload || !existsSync(realPreload) }, () => {
+  const source = readFileSync(realPreload, 'utf8');
+  if (!source.includes('localTerminal')) return; // Linear versions before the local terminal
+  new vm.Script(applyPatches(source, [HIDE_LOCAL_TERMINAL_PATCH]).source);
 });

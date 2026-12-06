@@ -4,3 +4,4 @@ dist/
 *.pkg.tar.*
 packaging/arch/src/
 packaging/arch/pkg/
+vendor/

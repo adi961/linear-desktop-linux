@@ -112,7 +112,7 @@ integrate() {
   fi
   # Already opening links in Linear: refresh the handler (it keeps a copy of
   # linear-links), e.g. after an update.
-  [ "$("$links" --status)" = off ] || "$links" --enable "$APPIMAGE" >/dev/null
+  [ "$("$links" --status)" != on ] || "$links" --enable "$APPIMAGE" >/dev/null
   echo "Linear added to the app menu (launches $APPIMAGE)."
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "linear-desktop-linux",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Repackages the official Linear desktop app (Windows build) for Linux",
   "license": "MIT",
@@ -12,7 +12,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.mjs",
-    "package-builder": "scripts/package-builder.sh"
+    "package-builder": "scripts/package-builder.sh",
+    "build-node-pty": "scripts/build-node-pty.sh"
   },
   "dependencies": {
     "7z-wasm": "^1.2.0",

@@ -2,7 +2,6 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -107,11 +106,11 @@ test('a Linear link goes to the browser when the app is gone', { skip: !haveXdgM
   assert.deepEqual(calls(), [`gio launch ${join(dir, 'data', 'applications', 'fakebrowser.desktop')} https://linear.app/acme/issue/ACM-1`]);
 });
 
-test('switching browsers: status turns off, and re-enabling uses the new browser', { skip: !haveXdgMime }, () => {
+test('another browser taking web links: status "taken-over"; re-enabling uses it', { skip: !haveXdgMime }, () => {
   run(['--enable', join(dir, 'linear')]);
   writeFileSync(join(env.XDG_DATA_HOME, 'applications', 'other.desktop'), '[Desktop Entry]\nType=Application\nName=Other\nExec=/bin/true %u\nMimeType=x-scheme-handler/https;\n');
   execFileSync('xdg-mime', ['default', 'other.desktop', 'x-scheme-handler/http', 'x-scheme-handler/https'], { env });
-  assert.equal(run(['--status']).stdout.trim(), 'off');
+  assert.equal(run(['--status']).stdout.trim(), 'taken-over');
 
   run(['--enable', join(dir, 'linear')]);
   assert.match(readFileSync(join(env.XDG_CONFIG_HOME, 'linear-desktop-linux', 'links.conf'), 'utf8'), /^browser=other\.desktop$/m);
@@ -125,14 +124,23 @@ test('enabling needs a real app', { skip: !haveXdgMime }, () => {
   assert.match(r.stderr, /not an executable/);
 });
 
-test('the File menu gets the link handling checkbox', () => {
-  const { addLinuxItems, LINKS_LABEL } = createRequire(import.meta.url)('../src/app/menu.js');
-  const template = [{ label: 'File', submenu: [{ label: 'New Window' }] }, { label: 'Edit', submenu: [] }];
-  addLinuxItems(template);
-  const item = template[0].submenu.at(-1);
-  assert.equal(template[0].submenu.at(-2).type, 'separator');
-  assert.equal(item.label, LINKS_LABEL);
-  assert.equal(item.type, 'checkbox');
-  assert.equal(typeof item.click, 'function');
-  assert.deepEqual(template[1].submenu, []);
+test('browser policy: where each browser reads it, and status', { skip: !haveXdgMime }, () => {
+  run(['--enable', join(dir, 'linear')]);
+  assert.equal(run(['--browser']).stdout.trim(), 'fakebrowser.desktop');
+  assert.equal(run(['--browser-policy-status']).stdout.trim(), 'unsupported');
+
+  // A Chrome install: the policy directory is under /etc, so only check the
+  // status logic and that installing refuses to run without root.
+  writeFileSync(
+    join(env.XDG_CONFIG_HOME, 'linear-desktop-linux', 'links.conf'),
+    `app=${join(dir, 'linear')}\nbrowser=google-chrome.desktop\n`,
+  );
+  const status = run(['--browser-policy-status']).stdout.trim();
+  assert.ok(['set', 'unset'].includes(status), status);
+  if (process.getuid() !== 0) {
+    const r = run(['--install-browser-policy', 'google-chrome.desktop']);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /run as root/);
+  }
+  assert.match(run(['--install-browser-policy', 'firefox.desktop']).stderr, /run as root|no known policy/);
 });
