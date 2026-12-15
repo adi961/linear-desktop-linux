@@ -33,8 +33,9 @@ require('./notification-log.js').install();
 app.on('browser-window-created', (_event, win) => win.setIcon(ICON_PATH));
 app.whenReady().then(() => {
   startUpdateCheck(ICON_PATH);
-  // Unread dot for bars that don't draw the Unity badge.
-  // LINEAR_NO_TRAY=1 or --no-tray opts out.
+  // Unread dot for bars that don't draw the Unity badge. Hiding the last
+  // window is Linear's close handler, which asks hidesOnClose() after the
+  // tray is up. LINEAR_NO_TRAY=1 or --no-tray opts out.
   if (process.platform === 'linux') require('./tray.js').install(ICON_PATH);
 });
 

@@ -20,10 +20,12 @@ const FIXTURE = [
   'UV=class extends BV{};',
   'var WV=class e{static async run(){if(process.platform!==`darwin`&&process.platform!==`win32`)return{success:!1,error:`Terminal commands are only supported on macOS and Windows`};return{success:!0}}',
   'static create(e,t){if(process.platform===`win32`)return new UV(e,t);if(process.platform===`darwin`)return new VV(e,t);throw Error(`Unsupported platform for terminal launch: ${process.platform}`)}};',
+  // Last-window close. P is isWindows, N is isMac, g is Linear's quitting flag.
+  'function onClose(e,n,ctx){let g=ctx.g,m=null,P=ctx.P,N=ctx.N,d=ctx.d;let t=d.BrowserWindow.getAllWindows().length<=1;if(P&&t)g=!0,m=null,n=null;else{if(N){if(t&&!n.isFullScreen()){e.preventDefault(),n.hide();return `hide`}}}return g?`quit`:`pass`}',
   // Second instance. The extra call parens are part of the real anchor.
   'function callNow(e){return e()}',
   'function onSecond(n){return callNow((()=>{if(n&&this.window){this.window.show();return `shown`}else n||this.application.openNewWindow()}))}',
-  'module.exports={TH,EH,qH,Upd,VV,UV,WV,onSecond};',
+  'module.exports={TH,EH,qH,Upd,VV,UV,WV,onClose,onSecond};',
 ].join('');
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -136,6 +138,74 @@ test('linux relaunch focuses the existing window instead of opening another', ()
     );
     assert.equal(otherOpened, 1);
   }
+});
+
+test('linux hides the last window when the tray is on, and quits when it is not', () => {
+  const { source } = applyPatches(FIXTURE);
+  assert.match(source, /linux\/windows\.js"\)\.showExisting/);
+  assert.doesNotMatch(source, /linux\/tray\.js"\)\.showExisting/);
+
+  const hiding = { hidesOnClose: () => true };
+  const m = load(source, 'linux', { '../../linux/tray.js': hiding });
+  const win = { isFullScreen: () => false, hidden: false, hide() { this.hidden = true; } };
+  const event = { prevented: false, preventDefault() { this.prevented = true; } };
+  const one = { BrowserWindow: { getAllWindows: () => [win] } };
+  assert.equal(m.onClose(event, win, { g: false, P: true, N: false, d: one }), 'hide');
+  assert.equal(event.prevented, true);
+  assert.equal(win.hidden, true);
+
+  const two = { BrowserWindow: { getAllWindows: () => [win, {}] } };
+  const other = { isFullScreen: () => false, hide() { throw new Error('another window should close'); } };
+  assert.equal(
+    m.onClose({ preventDefault() { throw new Error('another window should close'); } }, other, {
+      g: false,
+      P: true,
+      N: false,
+      d: two,
+    }),
+    'pass',
+  );
+
+  const quitting = load(source, 'linux', {
+    '../../linux/tray.js': { hidesOnClose: () => false },
+  });
+  const plainWin = { isFullScreen: () => false, hide() { throw new Error('tray is off'); } };
+  assert.equal(
+    quitting.onClose({ preventDefault() { throw new Error('tray is off'); } }, plainWin, {
+      g: false,
+      P: true,
+      N: false,
+      d: { BrowserWindow: { getAllWindows: () => [plainWin] } },
+    }),
+    'quit',
+  );
+
+  // macOS already hides, and must not load the tray to do it.
+  const mac = load(source, 'darwin');
+  const macWin = { isFullScreen: () => false, hidden: false, hide() { this.hidden = true; } };
+  const macEvent = { preventDefault() { this.prevented = true; } };
+  assert.equal(
+    mac.onClose(macEvent, macWin, {
+      g: false,
+      P: false,
+      N: true,
+      d: { BrowserWindow: { getAllWindows: () => [macWin] } },
+    }),
+    'hide',
+  );
+  assert.equal(macWin.hidden, true);
+
+  const win32 = load(source, 'win32');
+  const winWin = { isFullScreen: () => false, hide() { throw new Error('windows quits'); } };
+  assert.equal(
+    win32.onClose({ preventDefault() { throw new Error('windows quits'); } }, winWin, {
+      g: false,
+      P: true,
+      N: false,
+      d: { BrowserWindow: { getAllWindows: () => [winWin] } },
+    }),
+    'quit',
+  );
 });
 
 test('unpatched code refuses Linux, so the patches are what enable it', async () => {

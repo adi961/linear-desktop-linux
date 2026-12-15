@@ -54,6 +54,17 @@ export const MAIN_PATCHES = [
     after: '{{isMac}}=process.platform===`darwin`,{{isWindows}}=process.platform===`win32`||process.platform===`linux`,{{width}}=1280,',
   },
   {
+    // The Windows branch (isWindows, true on Linux) quits on the last window.
+    // macOS hides instead, after the renderer has agreed to close. Take that
+    // hide branch when the tray is on. isMac itself is unchanged.
+    id: 'close-hides-to-tray-linux',
+    description: 'Hide the last window to the tray, using the macOS close path',
+    before:
+      'let {{t}}={{electron}}.BrowserWindow.getAllWindows().length<=1;if({{P}}&&{{t}}){{g}}=!0,{{m}}=null,{{n}}=null;else{if({{N}}){',
+    after:
+      'let {{t}}={{electron}}.BrowserWindow.getAllWindows().length<=1;if({{P}}&&{{t}}&&!(process.platform===`linux`&&require("../../linux/tray.js").hidesOnClose())){{g}}=!0,{{m}}=null,{{n}}=null;else{if({{N}}||(process.platform===`linux`&&require("../../linux/tray.js").hidesOnClose())){',
+  },
+  {
     // Relaunch with no deeplink falls through to openNewWindow even when a
     // window already exists. Pass Linear's last active window; showExisting
     // focuses it and returns true. With no window it returns false and

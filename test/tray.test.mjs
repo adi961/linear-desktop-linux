@@ -10,10 +10,15 @@ const {
   tooltipText,
   clickAction,
   install,
+  hidesOnClose,
   trayDisabled,
   isMarkerBadge,
+  parseBusctlStatus,
+  parseNameHasOwner,
+  statusNotifierHost,
 } = require('../src/app/tray.js');
 const badge = require('../src/app/badge.js');
+const { showExisting } = require('../src/app/windows.js');
 
 const ACCENT = [0x57, 0x57, 0xeb, 0xff]; // #eb5757, BGRA
 const ORIGINAL = [1, 2, 3, 4];
@@ -230,6 +235,42 @@ test('onChange replays the last badge and isolates listener errors', () => {
   }
 });
 
+test('a missing tray icon does not enable hiding on close', () => {
+  const warnings = [];
+  const warn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  let probes = 0;
+  let constructed = 0;
+  try {
+    install(
+      '/no/such/icon.png',
+      {
+        app: { commandLine: { hasSwitch: () => false }, on() {}, quit() {} },
+        BrowserWindow: { getAllWindows: () => [] },
+        Menu: { buildFromTemplate: (template) => template },
+        Tray: class {
+          constructor() {
+            constructed++;
+          }
+        },
+        nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+      },
+      {
+        hostProbe() {
+          probes++;
+          return true;
+        },
+      },
+    );
+    assert.equal(constructed, 0);
+    assert.equal(probes, 0);
+    assert.equal(hidesOnClose(), false);
+    assert.match(warnings.at(-1), /Tray icon not found/);
+  } finally {
+    console.warn = warn;
+  }
+});
+
 test('install shows a 22px icon, the unread dot, and toggles the window', () => {
   assert.equal(process.platform, 'linux');
   const windows = [];
@@ -318,7 +359,7 @@ test('install shows a 22px icon, the unread dot, and toggles the window', () => 
     assert.equal(switched, true);
     electron.app.commandLine.hasSwitch = () => false;
 
-    install('/icon.png', electron);
+    install('/icon.png', electron, { hostProbe: () => true });
     badge.setBadge('');
     assert.deepEqual(resized, { width: 22, height: 11, quality: 'best' });
     assert.equal(bitmap.opts.width, 22);
@@ -394,6 +435,236 @@ test('install shows a 22px icon, the unread dot, and toggles the window', () => 
   } finally {
     if (previous === undefined) delete process.env.LINEAR_NO_TRAY;
     else process.env.LINEAR_NO_TRAY = previous;
+    restore();
+  }
+});
+
+function iconElectron(Tray) {
+  const pixels = Buffer.alloc(22 * 22 * 4, 9);
+  const image = {
+    isEmpty: () => false,
+    getSize: () => ({ width: 22, height: 22 }),
+    resize() {
+      return image;
+    },
+    toBitmap: () => pixels,
+  };
+  return {
+    app: { commandLine: { hasSwitch: () => false }, on() {}, quit() {}, setBadgeCount() {} },
+    BrowserWindow: { getAllWindows: () => [] },
+    Menu: { buildFromTemplate: (template) => template },
+    Tray,
+    nativeImage: { createFromPath: () => image, createFromBitmap: () => image },
+  };
+}
+
+test('StatusNotifier probe parses busctl, gdbus and dbus-send', () => {
+  const owned = `PID=3566728
+Comm=quickshell
+UniqueName=:1.4523
+`;
+  assert.equal(parseBusctlStatus(owned, '', 0), true);
+  assert.equal(parseBusctlStatus('', 'Failed to get credentials: No such device or address\n', 1), false);
+  assert.equal(parseBusctlStatus('', 'Failed to connect to bus: No such file or directory\n', 1), null);
+
+  assert.equal(parseNameHasOwner('(true,)'), true);
+  assert.equal(parseNameHasOwner('(false,)'), false);
+  assert.equal(
+    parseNameHasOwner('method return time=1 sender=org.freedesktop.DBus -> destination=:1.2\n   boolean true\n'),
+    true,
+  );
+  assert.equal(
+    parseNameHasOwner('method return time=1 sender=org.freedesktop.DBus -> destination=:1.2\n   boolean false\n'),
+    false,
+  );
+  assert.equal(parseNameHasOwner(''), null);
+
+  const watcher = 'org.kde.StatusNotifierWatcher';
+  const calls = [];
+  assert.equal(
+    statusNotifierHost((command, args) => {
+      calls.push([command, args]);
+      if (command === 'busctl') return { stdout: owned, stderr: '', status: 0 };
+      throw new Error(`should not run ${command}`);
+    }),
+    true,
+  );
+  assert.deepEqual(calls, [['busctl', ['--user', 'status', watcher]]]);
+
+  calls.length = 0;
+  assert.equal(
+    statusNotifierHost((command, args) => {
+      calls.push([command, args]);
+      if (command === 'busctl') return null;
+      if (command === 'gdbus') return { stdout: '(false,)\n', stderr: '', status: 0 };
+      throw new Error(`should not run ${command}`);
+    }),
+    false,
+  );
+  assert.equal(calls[1][0], 'gdbus');
+  assert.ok(calls[1][1].includes(watcher));
+  assert.ok(calls[1][1].includes('org.freedesktop.DBus.NameHasOwner'));
+
+  calls.length = 0;
+  assert.equal(
+    statusNotifierHost((command, args) => {
+      calls.push([command, args]);
+      if (command === 'busctl') {
+        return { stdout: '', stderr: 'Failed to connect to bus: No such file or directory\n', status: 1 };
+      }
+      if (command === 'gdbus') return null;
+      if (command === 'dbus-send') {
+        return {
+          stdout: 'method return time=1 sender=org.freedesktop.DBus -> destination=:1.2\n   boolean true\n',
+          stderr: '',
+          status: 0,
+        };
+      }
+      return null;
+    }),
+    true,
+  );
+  assert.deepEqual(
+    calls.map(([command]) => command),
+    ['busctl', 'gdbus', 'dbus-send'],
+  );
+  assert.ok(calls[2][1].includes(`string:${watcher}`));
+
+  assert.equal(statusNotifierHost(() => null), null);
+  assert.equal(
+    statusNotifierHost((command) => {
+      if (command === 'dbus-send') return { stdout: 'not a reply', stderr: '', status: 0 };
+      return { stdout: '', stderr: 'Failed to connect to bus\n', status: 1 };
+    }),
+    false,
+  );
+});
+
+test('hiding on close follows the tray host, and a failed tray leaves the window closing', () => {
+  const warnings = [];
+  const warn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  const restore = stubElectron({ app: { setBadgeCount() {} } });
+  try {
+    let painted = 0;
+    install(
+      '/icon.png',
+      iconElectron(
+        class {
+          setImage() {
+            painted++;
+          }
+          setToolTip() {}
+          setTitle() {}
+          setContextMenu() {}
+          on() {}
+        },
+      ),
+      { hostProbe: () => true },
+    );
+    assert.equal(hidesOnClose(), true);
+    assert.ok(painted > 0);
+
+    warnings.length = 0;
+    painted = 0;
+    install(
+      '/icon.png',
+      iconElectron(
+        class {
+          setImage() {
+            painted++;
+          }
+          setToolTip() {}
+          setTitle() {}
+          setContextMenu() {}
+          on() {}
+        },
+      ),
+      { hostProbe: () => false },
+    );
+    assert.equal(hidesOnClose(), false);
+    assert.ok(painted > 0, 'the icon is shown even when closing will quit');
+    assert.match(warnings.at(-1), /no StatusNotifier host/);
+
+    warnings.length = 0;
+    install(
+      '/icon.png',
+      iconElectron(
+        class {
+          setImage() {}
+          setToolTip() {}
+          setTitle() {}
+          setContextMenu() {}
+          on() {}
+        },
+      ),
+      { hostProbe: () => null },
+    );
+    assert.equal(hidesOnClose(), true);
+    assert.match(warnings.at(-1), /busctl, gdbus and dbus-send are missing/);
+
+    warnings.length = 0;
+    let probes = 0;
+    install(
+      '/icon.png',
+      iconElectron(
+        class {
+          constructor() {
+            throw new Error('tray host rejected the icon');
+          }
+        },
+      ),
+      {
+        hostProbe() {
+          probes++;
+          return true;
+        },
+      },
+    );
+    assert.equal(hidesOnClose(), false);
+    assert.equal(probes, 0, 'a failed tray must not enable hide-on-close');
+    assert.match(warnings.at(-1), /tray host rejected the icon/);
+
+    warnings.length = 0;
+    let destroyed = 0;
+    let images = 0;
+    install(
+      '/icon.png',
+      iconElectron(
+        class {
+          setImage() {
+            images++;
+            throw new Error('render failed');
+          }
+          setToolTip() {}
+          setTitle() {}
+          setContextMenu() {}
+          on() {}
+          destroy() {
+            destroyed++;
+          }
+        },
+      ),
+      {
+        hostProbe() {
+          probes++;
+          return true;
+        },
+      },
+    );
+    assert.equal(destroyed, 1);
+    assert.equal(hidesOnClose(), false);
+    assert.equal(probes, 0);
+    assert.match(warnings.at(-1), /render failed/);
+    const seen = images;
+    badge.setBadge('6');
+    assert.equal(images, seen, 'the failed tray is unsubscribed');
+
+    const win = fakeWindow({ visible: true });
+    assert.equal(showExisting(null, [win]), true);
+    assert.deepEqual(win.calls, ['show', 'focus']);
+  } finally {
+    console.warn = warn;
     restore();
   }
 });

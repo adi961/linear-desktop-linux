@@ -10,13 +10,25 @@
 //
 // A click toggles the window windows.js would focus: visible and focused
 // hides, anything else is shown. Quit is app.quit(), which Linear already
-// handles. LINEAR_NO_TRAY=1 or --no-tray installs nothing.
+// handles. LINEAR_NO_TRAY=1 or --no-tray installs nothing, so hidesOnClose()
+// stays false and the last window quits as on Windows.
+//
+// Close stays in Linear's handler. The build patches it to call
+// hidesOnClose(): the last window takes Linear's macOS hide path when this
+// module created the tray and a StatusNotifier host is running. Without a
+// host (stock GNOME, no AppIndicator extension) a click has nowhere to land,
+// so closing the last window quits. If busctl, gdbus and dbus-send are all
+// missing, keep hiding, because the host could not be checked. A tray that
+// fails to start leaves hidesOnClose() false.
 //
 // bootstrap.js requires this file. Node caches the resolved path inside
 // app.asar, so a later require sees the same module.
 
+const { spawnSync } = require('node:child_process');
 const badge = require('./badge.js');
 const windows = require('./windows.js');
+
+const WATCHER = 'org.kde.StatusNotifierWatcher';
 
 const TRAY_PX = 22;
 // #eb5757. toBitmap/createFromBitmap are BGRA; alpha 255 so a premultiplied
@@ -27,6 +39,94 @@ const DOT_R = 0xeb;
 const DOT_A = 0xff;
 
 let cachedIcons;
+// False until install() has created the tray and a host can show it again.
+// Safe to call before that: Linear's close handler runs only after ready,
+// but a require during startup must not claim the tray is on.
+let closeHides = false;
+
+function hidesOnClose() {
+  return closeHides;
+}
+
+// busctl --user status NAME. Exit 0 and a PID means the name has an owner.
+// "Failed to get credentials" is what busctl prints when it does not.
+function parseBusctlStatus(stdout, stderr, status) {
+  if (status === 0 && /(^|\n)PID=/.test(String(stdout ?? ''))) return true;
+  const text = `${stderr ?? ''}\n${stdout ?? ''}`;
+  if (status && /Failed to get credentials/.test(text)) return false;
+  return null;
+}
+
+// gdbus prints "(true,)" / "(false,)". dbus-send prints "boolean true".
+function parseNameHasOwner(stdout) {
+  const text = String(stdout ?? '');
+  const wrapped = text.match(/\(\s*(true|false)\s*,\s*\)/);
+  if (wrapped) return wrapped[1] === 'true';
+  const flag = text.match(/\bboolean\s+(true|false)\b/);
+  if (flag) return flag[1] === 'true';
+  return null;
+}
+
+function runTool(command, args) {
+  const result = spawnSync(command, args, { encoding: 'utf8', timeout: 2000 });
+  if (result.error && result.error.code === 'ENOENT') return null;
+  return result;
+}
+
+// true or false when a tool answers. null when busctl, gdbus and dbus-send
+// are all missing: the caller keeps hiding, because we could not check.
+// An answer we cannot parse falls through to the next tool.
+function statusNotifierHost(run = runTool) {
+  let sawTool = false;
+  const busctl = run('busctl', ['--user', 'status', WATCHER]);
+  if (busctl) {
+    sawTool = true;
+    const parsed = parseBusctlStatus(busctl.stdout, busctl.stderr, busctl.status);
+    if (parsed !== null) return parsed;
+  }
+  const gdbus = run('gdbus', [
+    'call',
+    '--session',
+    '--dest',
+    'org.freedesktop.DBus',
+    '--object-path',
+    '/org/freedesktop/DBus',
+    '--method',
+    'org.freedesktop.DBus.NameHasOwner',
+    WATCHER,
+  ]);
+  if (gdbus) {
+    sawTool = true;
+    const parsed = parseNameHasOwner(gdbus.stdout);
+    if (parsed !== null) return parsed;
+  }
+  const sent = run('dbus-send', [
+    '--session',
+    '--print-reply',
+    '--dest=org.freedesktop.DBus',
+    '/org/freedesktop/DBus',
+    'org.freedesktop.DBus.NameHasOwner',
+    `string:${WATCHER}`,
+  ]);
+  if (sent) {
+    sawTool = true;
+    const parsed = parseNameHasOwner(sent.stdout);
+    if (parsed !== null) return parsed;
+  }
+  return sawTool ? false : null;
+}
+
+function hideOnCloseDecision(host) {
+  if (host === null) {
+    console.warn('linux tray: busctl, gdbus and dbus-send are missing; hiding on close anyway');
+    return true;
+  }
+  if (!host) {
+    console.warn('linux tray: no StatusNotifier host; closing the last window quits');
+    return false;
+  }
+  return true;
+}
 
 function trayDisabled({ env = {}, argv = [], hasSwitch = () => false } = {}) {
   return env.LINEAR_NO_TRAY === '1' || argv.includes('--no-tray') || hasSwitch('no-tray');
@@ -131,7 +231,7 @@ function loadIcons(nativeImage, iconPath) {
   return cachedIcons;
 }
 
-function install(iconPath, electron) {
+function install(iconPath, electron, options = {}) {
   if (process.platform !== 'linux') return;
   // Opt-out is decided before loading Electron so a disabled tray never
   // touches it. hasSwitch is only needed when the env and argv are quiet.
@@ -146,45 +246,65 @@ function install(iconPath, electron) {
     return;
   }
   const { app, BrowserWindow, Menu, Tray, nativeImage } = api();
-  const { plain, dotted } = loadIcons(nativeImage, iconPath);
-  const tray = new Tray(plain);
-  let unread = 0;
-  let marker = false;
+  let tray;
+  let unsubscribe;
+  try {
+    const { plain, dotted } = loadIcons(nativeImage, iconPath);
+    tray = new Tray(plain);
+    let unread = 0;
+    let marker = false;
 
-  const render = () => {
-    tray.setImage(unread > 0 ? dotted : plain);
-    const text = tooltipText(unread);
-    tray.setToolTip(text);
-    tray.setTitle(text);
-    tray.setContextMenu(
-      Menu.buildFromTemplate(
-        electronMenu(menuTemplate(unread, { marker }), {
-          open: () => windows.show(windows.preferred(BrowserWindow.getAllWindows())),
-          quit: () => app.quit(),
-        }),
-      ),
-    );
-  };
+    const render = () => {
+      tray.setImage(unread > 0 ? dotted : plain);
+      const text = tooltipText(unread);
+      tray.setToolTip(text);
+      tray.setTitle(text);
+      tray.setContextMenu(
+        Menu.buildFromTemplate(
+          electronMenu(menuTemplate(unread, { marker }), {
+            open: () => windows.show(windows.preferred(BrowserWindow.getAllWindows())),
+            quit: () => app.quit(),
+          }),
+        ),
+      );
+    };
 
-  tray.on('click', () => {
-    const win = windows.preferred(BrowserWindow.getAllWindows());
-    if (!win) return;
-    if (clickAction({ visible: win.isVisible(), focused: win.isFocused() }) === 'hide') {
-      windows.remember(win);
-      win.hide();
-    } else {
-      windows.show(win);
-    }
-  });
+    tray.on('click', () => {
+      const win = windows.preferred(BrowserWindow.getAllWindows());
+      if (!win) return;
+      if (clickAction({ visible: win.isVisible(), focused: win.isFocused() }) === 'hide') {
+        windows.remember(win);
+        win.hide();
+      } else {
+        windows.show(win);
+      }
+    });
 
-  badge.onChange((count, value) => {
-    unread = count;
-    marker = isMarkerBadge(value);
+    unsubscribe = badge.onChange((count, value) => {
+      unread = count;
+      marker = isMarkerBadge(value);
+      render();
+    });
+
+    app.on('browser-window-focus', (_event, win) => windows.remember(win));
     render();
-  });
-
-  app.on('browser-window-focus', (_event, win) => windows.remember(win));
-  render();
+  } catch (error) {
+    // The icon stays absent and the last window quits. A half-built tray
+    // would otherwise accept clicks it cannot answer.
+    console.warn('linux tray:', error);
+    if (typeof unsubscribe === 'function') unsubscribe();
+    closeHides = false;
+    if (tray && typeof tray.destroy === 'function') {
+      try {
+        tray.destroy();
+      } catch (destroyError) {
+        console.warn('linux tray:', destroyError);
+      }
+    }
+    return;
+  }
+  const probe = options.hostProbe ?? statusNotifierHost;
+  closeHides = hideOnCloseDecision(probe());
 }
 
 module.exports = {
@@ -194,6 +314,10 @@ module.exports = {
   menuTemplate,
   tooltipText,
   clickAction,
+  hidesOnClose,
   trayDisabled,
   isMarkerBadge,
+  parseBusctlStatus,
+  parseNameHasOwner,
+  statusNotifierHost,
 };
