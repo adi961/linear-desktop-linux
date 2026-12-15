@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { showExisting } = createRequire(import.meta.url)('../src/app/windows.js');
+const { showExisting, preferred, remember } = createRequire(import.meta.url)('../src/app/windows.js');
 
 function fakeWindow(overrides = {}) {
   const calls = [];
@@ -95,4 +95,37 @@ test('showExisting returns false when no top-level window is left', () => {
 
 test('with no window list, a missing window asks Electron', () => {
   assert.throws(() => showExisting(null), /electron/);
+});
+
+test('the remembered window is preferred over another visible one, and a focused window still wins', () => {
+  const remembered = fakeWindow();
+  const visible = fakeWindow({ visible: true });
+  remember(remembered);
+  assert.equal(preferred([visible, remembered]), remembered);
+
+  const focused = fakeWindow({ focused: true, visible: true });
+  assert.equal(preferred([remembered, visible, focused]), focused);
+
+  const given = fakeWindow();
+  assert.equal(showExisting(given, [given, remembered]), true);
+  assert.deepEqual(given.calls, ['show', 'focus']);
+  assert.deepEqual(remembered.calls, []);
+});
+
+test('remember ignores a child window and a destroyed window', () => {
+  const main = fakeWindow({ visible: true });
+  const other = fakeWindow({ visible: true });
+  remember(main);
+  remember(fakeWindow({ parent: main, focused: true, visible: true }));
+  remember(fakeWindow({ destroyed: true, focused: true }));
+  assert.equal(preferred([other, main]), main);
+});
+
+test('a missing window falls back to the remembered one', () => {
+  const remembered = fakeWindow({ minimized: true });
+  const visible = fakeWindow({ visible: true });
+  remember(remembered);
+  assert.equal(showExisting(null, [visible, remembered]), true);
+  assert.deepEqual(remembered.calls, ['restore', 'show', 'focus']);
+  assert.deepEqual(visible.calls, []);
 });
