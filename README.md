@@ -144,6 +144,9 @@ What the patches change on Linux (macOS and Windows code is untouched):
   and Ubuntu Dock show (`src/app/badge.js`).
 - **Window lifecycle**: closing the last window quits, and the window is
   restored next launch, as on Windows.
+- **Second launch**: starting Linear again while it is already running
+  focuses the open window instead of opening another one
+  (`src/app/windows.js`).
 - **Updater**: off, replaced by the update notification
   (`src/app/update-check.js`).
 

@@ -20,14 +20,17 @@ const FIXTURE = [
   'UV=class extends BV{};',
   'var WV=class e{static async run(){if(process.platform!==`darwin`&&process.platform!==`win32`)return{success:!1,error:`Terminal commands are only supported on macOS and Windows`};return{success:!0}}',
   'static create(e,t){if(process.platform===`win32`)return new UV(e,t);if(process.platform===`darwin`)return new VV(e,t);throw Error(`Unsupported platform for terminal launch: ${process.platform}`)}};',
-  'module.exports={TH,EH,qH,Upd,VV,UV,WV};',
+  // Second instance. The extra call parens are part of the real anchor.
+  'function callNow(e){return e()}',
+  'function onSecond(n){return callNow((()=>{if(n&&this.window){this.window.show();return `shown`}else n||this.application.openNewWindow()}))}',
+  'module.exports={TH,EH,qH,Upd,VV,UV,WV,onSecond};',
 ].join('');
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 // Runs `source` as if it were out/main/index.js on `platform`, with mock
 // Linux modules behind require("../../linux/...").
-function load(source, platform) {
+function load(source, platform, extraModules = {}) {
   const calls = [];
   const linuxModules = {
     '../../linux/badge.js': { setBadge: (v) => calls.push(['setBadge', v]) },
@@ -35,6 +38,7 @@ function load(source, platform) {
       getInstalledTerminalApps: () => [{ id: 'foot', name: 'foot' }],
       openScript: async (script, app) => (calls.push(['openScript', script, app]), { success: true }),
     },
+    ...extraModules,
   };
   const module = { exports: {} };
   const require = (id) => linuxModules[id] ?? assert.fail(`unexpected require(${id})`);
@@ -75,6 +79,63 @@ test('patched code is unchanged on macOS and Windows', () => {
   assert.deepEqual(plain(win.VV.getInstalledTerminalApps()), []);
   win.qH('3');
   assert.deepEqual(win.calls, [], 'Linux modules are never loaded on Windows');
+});
+
+test('linux relaunch focuses the existing window instead of opening another', () => {
+  const { source } = applyPatches(FIXTURE);
+  let passed;
+  const focusing = {
+    showExisting: (win) => {
+      passed = win;
+      return !!win;
+    },
+  };
+  const m = load(source, 'linux', { '../../linux/windows.js': focusing });
+
+  let opened = 0;
+  const last = { id: 'last' };
+  const host = {
+    window: { show() {} },
+    application: {
+      getLastActiveWindow: () => last,
+      openNewWindow() {
+        opened++;
+      },
+    },
+  };
+  assert.equal(m.onSecond.call(host, 'linear://issue/ABC-1'), 'shown');
+  assert.equal(opened, 0);
+  assert.equal(passed, undefined);
+  // No deeplink: showExisting gets Linear's last active window, so a second
+  // window is not opened.
+  m.onSecond.call({ window: null, application: host.application }, null);
+  assert.equal(passed, last);
+  assert.equal(opened, 0);
+
+  const none = load(source, 'linux', { '../../linux/windows.js': { showExisting: () => false } });
+  none.onSecond.call({ window: null, application: host.application }, null);
+  assert.equal(opened, 1);
+
+  // macOS and Windows keep opening a window, and never load the Linux module.
+  for (const platform of ['darwin', 'win32']) {
+    const other = load(source, platform);
+    let otherOpened = 0;
+    other.onSecond.call(
+      {
+        window: null,
+        application: {
+          getLastActiveWindow() {
+            throw new Error(`${platform} should not ask for the last window`);
+          },
+          openNewWindow() {
+            otherOpened++;
+          },
+        },
+      },
+      null,
+    );
+    assert.equal(otherOpened, 1);
+  }
 });
 
 test('unpatched code refuses Linux, so the patches are what enable it', async () => {
