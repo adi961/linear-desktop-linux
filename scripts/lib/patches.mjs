@@ -53,6 +53,17 @@ export const MAIN_PATCHES = [
     before: '{{isMac}}=process.platform===`darwin`,{{isWindows}}=process.platform===`win32`,{{width}}=1280,',
     after: '{{isMac}}=process.platform===`darwin`,{{isWindows}}=process.platform===`win32`||process.platform===`linux`,{{width}}=1280,',
   },
+  {
+    // Relaunch with no deeplink falls through to openNewWindow even when a
+    // window already exists. Pass Linear's last active window; showExisting
+    // focuses it and returns true. With no window it returns false and
+    // Linear opens one.
+    id: 'second-instance-shows-window-linux',
+    description: 'Relaunching Linear focuses the existing window',
+    before: 'else {{n}}||this.application.openNewWindow()}))',
+    after:
+      'else {{n}}||(process.platform===`linux`&&require("../../linux/windows.js").showExisting(this.application.getLastActiveWindow()))||this.application.openNewWindow()}))',
+  },
 ];
 
 // Applied to the preload script (out/preload/index.js) only when the build
