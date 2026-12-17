@@ -56,7 +56,25 @@ itself on every start; install `fuse3` to avoid that.
 ### Arch Linux
 
 A package recipe (PKGBUILD) builds Linear as a pacman package, also on your
-machine from Linear's release:
+machine from Linear's release. It follows Linear's releases within a day.
+
+With [paru](https://github.com/Morganamilo/paru), add this repository as a
+PKGBUILD source, and `paru -Syu` keeps Linear up to date with everything else.
+In `~/.config/paru/paru.conf`:
+
+```ini
+[linear-desktop-linux]
+Url = https://github.com/adi961/linear-desktop-linux
+Path = packaging/aur
+```
+
+```sh
+paru -Sy --pkgbuilds              # fetch the source
+paru -S linear-desktop-linux
+```
+
+Without paru (yay can't use such a source), build it directly, and `git pull`
+and run `makepkg -si` again to update:
 
 ```sh
 git clone https://github.com/adi961/linear-desktop-linux
@@ -64,9 +82,8 @@ cd linear-desktop-linux/packaging/aur
 makepkg -si
 ```
 
-To update, `git pull` and run `makepkg -si` again; the recipe follows Linear's
-releases within a day. It's meant for the AUR as `linear-desktop-linux`, which
-isn't accepting new accounts right now. Remove it with
+The package is meant for the AUR as `linear-desktop-linux`, which isn't
+accepting new accounts right now. Remove it with
 `sudo pacman -R linear-desktop-linux`.
 
 ## Linear links
