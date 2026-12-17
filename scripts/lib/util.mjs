@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { Readable, Transform } from 'node:stream';
+import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -47,34 +47,31 @@ export function downloadBackoffMs(failedAttempt) {
 }
 
 // Writes through a .part file so an interrupted download never leaves a
-// truncated file behind. `sleep` and `backoffMs` are test overrides.
-export async function download(
-  url,
-  dest,
-  { attempts = DOWNLOAD_ATTEMPTS, sleep: wait = sleep, backoffMs = downloadBackoffMs } = {},
-) {
+// truncated file behind. Retries network errors and HTTP 5xx; `sleep` is a
+// test override.
+export async function download(url, dest, { sleep: wait = sleep } = {}) {
   log(`downloading ${url}`);
   await mkdir(dirname(dest), { recursive: true });
   const part = `${dest}.part`;
-  let lastError;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
+  for (let attempt = 1; ; attempt++) {
     try {
       await receive(url, part);
       await rename(part, dest);
       return;
     } catch (error) {
-      lastError = error;
-      if (!error.retryable || attempt === attempts) break;
-      const pause = backoffMs(attempt);
-      log(`download failed (${error.message}); retrying in ${pause}ms (${attempt + 1}/${attempts})`);
+      if (!error.retryable || attempt === DOWNLOAD_ATTEMPTS) throw error;
+      const pause = downloadBackoffMs(attempt);
+      log(`download failed (${error.message}); retrying in ${pause}ms (${attempt + 1}/${DOWNLOAD_ATTEMPTS})`);
       await wait(pause);
     } finally {
       await rm(part, { force: true });
     }
   }
-  throw lastError;
 }
 
+// A body cut short fails the pipeline by itself (undici checks the length it
+// was promised), so there is no byte counting here: that would also reject
+// compressed responses, whose Content-Length is the compressed size.
 async function receive(url, part) {
   let response;
   try {
@@ -82,34 +79,19 @@ async function receive(url, part) {
   } catch (error) {
     throw retryable(`GET ${url} failed: ${error.message}`);
   }
-  if (response.status >= 500) {
-    await response.body?.cancel().catch(() => {});
-    throw retryable(`GET ${url} failed: HTTP ${response.status}`);
-  }
   if (!response.ok || !response.body) {
     await response.body?.cancel().catch(() => {});
-    throw new BuildError(`GET ${url} failed: HTTP ${response.status}`);
+    const message = `GET ${url} failed: HTTP ${response.status}`;
+    throw response.status >= 500 ? retryable(message) : new BuildError(message);
   }
-
-  // Missing Content-Length is normal (chunked responses). Number(null) is 0,
-  // which would look like a truncated body.
-  const declared = response.headers.get('content-length');
-  const expected = declared == null ? null : Number(declared);
-  let received = 0;
-  const short = () => expected != null && Number.isInteger(expected) && expected >= 0 && received !== expected;
-  const count = new Transform({
-    transform(chunk, _encoding, callback) {
-      received += chunk.length;
-      callback(null, chunk);
-    },
-  });
   try {
-    await pipeline(Readable.fromWeb(response.body), count, createWriteStream(part));
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(part));
   } catch (error) {
-    if (short()) throw retryable(`GET ${url} failed: truncated body (${received} of ${expected} bytes)`);
+    // Local file errors (no space, no permission) carry a syscall; retrying
+    // won't help them.
+    if (error.syscall) throw new BuildError(`writing ${part} failed: ${error.message}`);
     throw retryable(`GET ${url} failed: ${error.message}`);
   }
-  if (short()) throw retryable(`GET ${url} failed: truncated body (${received} of ${expected} bytes)`);
 }
 
 // Runs a command, failing with its stderr. Throws a BuildError when the
