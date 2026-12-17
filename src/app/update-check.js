@@ -41,8 +41,10 @@ async function check(iconPath) {
   fs.writeFileSync(notifiedFile(), latest);
 }
 
+// Off for distribution packages (build --packaged): the package manager
+// offers the update once the package follows Linear.
 function startUpdateCheck(iconPath) {
-  if (process.env.LINEAR_LINUX_UPDATE_CHECK === '0') return;
+  if (process.env.LINEAR_LINUX_UPDATE_CHECK === '0' || require('../package.json').linuxPackaged) return;
   const run = () => check(iconPath).catch((error) => console.info(`linux-update-check: ${error}`));
   setTimeout(run, FIRST_CHECK_DELAY_MS);
   setInterval(run, CHECK_INTERVAL_MS);

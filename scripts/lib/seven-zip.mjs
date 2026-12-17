@@ -2,7 +2,7 @@
 // It reads Linear's NSIS installer, the 7z payload inside it, the PE icon
 // resources of Linear.exe and Electron's zip.
 
-import { chmod, readdir, stat } from 'node:fs/promises';
+import { chmod, mkdir, readdir, realpath, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import SevenZip from '7z-wasm';
 import { BuildError } from './util.mjs';
@@ -29,11 +29,16 @@ export async function extract(archive, outDir, { files = [], flat = false } = {}
   const zip = await SevenZip({ print: (line) => output.push(line), printErr: (line) => output.push(line) });
   zip.FS.mkdir(HOST);
   zip.FS.mount(zip.NODEFS, { root: '/' }, HOST);
-  const host = (path) => HOST + resolve(path);
+  // Real paths: inside 7-Zip, a symlink's absolute target (makepkg links its
+  // sources into src/) would point outside HOST. A missing archive is left
+  // for 7-Zip to report.
+  await mkdir(outDir, { recursive: true });
+  const host = async (path) => HOST + (await realpath(path).catch(() => resolve(path)));
+  const args = [flat ? 'e' : 'x', '-y', '-bso0', '-bsp0', `-o${await host(outDir)}`, await host(archive), ...files];
 
   let code;
   try {
-    code = zip.callMain([flat ? 'e' : 'x', '-y', '-bso0', '-bsp0', `-o${host(outDir)}`, host(archive), ...files]);
+    code = zip.callMain(args);
   } catch {
     code = 'exception'; // 7-Zip's fatal errors surface as thrown C++ exceptions
   }

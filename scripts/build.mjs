@@ -23,14 +23,13 @@ import { parseArgs } from 'node:util';
 import { createPackageWithOptions, extractAll } from '@electron/asar';
 import { flipFuses, FuseV1Options, FuseVersion } from '@electron/fuses';
 import { applyPatches, HIDE_LOCAL_TERMINAL_PATCH } from './lib/patches.mjs';
-import { detectElectronVersion, fetchElectron, fetchInstaller } from './lib/sources.mjs';
+import { ARCHES, detectElectronVersion, extractWindowsApp, fetchElectron, fetchInstaller } from './lib/sources.mjs';
 import { buildAppImage, checkAppImagePrerequisites } from './lib/appimage.mjs';
 import { extract } from './lib/seven-zip.mjs';
 import { BuildError, log, run } from './lib/util.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const APP_ID = 'linear';
-const NSIS_PAYLOADS = { x64: 'app-64.7z', arm64: 'app-arm64.7z' };
 
 const USAGE = `Usage: node scripts/build.mjs [options]
 
@@ -41,6 +40,11 @@ const USAGE = `Usage: node scripts/build.mjs [options]
   --cache <dir>         Download cache (default: ./.cache)
   --appimage            Also pack linear-<version>-linux-<arch>.AppImage
   --tarball             Also pack the build as a .tar.gz
+  --installer <file>    Use this Linear installer instead of downloading it
+                        (needs --version; for package builds, which verify it)
+  --electron-zip <file> Use this Electron zip instead of downloading it
+  --packaged            For distribution packages: no update notification
+                        (the package manager updates Linear)
   -h, --help            Show this help`;
 
 function parseCli(argv) {
@@ -54,10 +58,14 @@ function parseCli(argv) {
       cache: { type: 'string', default: join(ROOT, '.cache') },
       appimage: { type: 'boolean', default: false },
       tarball: { type: 'boolean', default: false },
+      installer: { type: 'string' },
+      'electron-zip': { type: 'string' },
+      packaged: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
-  if (!values.help && !NSIS_PAYLOADS[values.arch]) throw new Error(`Unsupported --arch ${values.arch}`);
+  if (!values.help && !ARCHES.includes(values.arch)) throw new Error(`Unsupported --arch ${values.arch}`);
+  if (values.installer && !values.version) throw new Error('--installer needs --version');
   return {
     arch: values.arch,
     version: values.version,
@@ -66,16 +74,11 @@ function parseCli(argv) {
     cache: resolve(values.cache),
     appimage: values.appimage,
     tarball: values.tarball,
+    installer: values.installer && resolve(values.installer),
+    electronZip: values['electron-zip'] && resolve(values['electron-zip']),
+    packaged: values.packaged,
     help: values.help,
   };
-}
-
-// The NSIS installer holds one 7z per architecture with the installed files.
-async function extractWindowsApp(installer, arch, dir) {
-  const payload = NSIS_PAYLOADS[arch];
-  await extract(installer, dir, { files: [`$PLUGINSDIR/${payload}`] });
-  await extract(join(dir, '$PLUGINSDIR', payload), dir, { files: ['Linear.exe', 'resources/app.asar'] });
-  return { exe: join(dir, 'Linear.exe'), asar: join(dir, 'resources', 'app.asar') };
 }
 
 // Linear.exe's icon resources are square PNGs. Returns { [size]: path }.
@@ -110,7 +113,7 @@ async function addNodePty({ wanted, arch, dir }) {
 
 // Patches Linear's app.asar and adds the Linux modules. Returns the applied
 // patch ids and how the local terminal is handled.
-async function buildAppAsar({ source, icon, version, arch, dir, output }) {
+async function buildAppAsar({ source, icon, version, arch, packaged, dir, output }) {
   extractAll(source, dir);
   const pkgPath = join(dir, 'package.json');
   const pkg = JSON.parse(await readFile(pkgPath, 'utf8'));
@@ -130,7 +133,10 @@ async function buildAppAsar({ source, icon, version, arch, dir, output }) {
   await cp(icon, join(dir, 'linux', 'icon.png'));
   // desktopName: Electron's Wayland app_id, the xdg-settings protocol handler
   // and the launcher badge (application://linear.desktop) all use it.
-  await writeFile(pkgPath, JSON.stringify({ ...pkg, main: './linux/bootstrap.js', desktopName: `${APP_ID}.desktop` }, null, 2));
+  // linuxPackaged: installed by a package manager, which handles updates
+  // (src/app/update-check.js).
+  const linux = { main: './linux/bootstrap.js', desktopName: `${APP_ID}.desktop`, ...(packaged && { linuxPackaged: true }) };
+  await writeFile(pkgPath, JSON.stringify({ ...pkg, ...linux }, null, 2));
   // Native modules go next to the archive (app.asar.unpacked), loaded from disk.
   await createPackageWithOptions(dir, output, { unpack: '*.node' });
   return { patches: applied, localTerminal };
@@ -138,8 +144,12 @@ async function buildAppAsar({ source, icon, version, arch, dir, output }) {
 
 // Fuses match Linear's own build (no ELECTRON_RUN_AS_NODE, NODE_OPTIONS or
 // --inspect), plus OnlyLoadAppFromAsar.
-async function assembleRuntime({ electronZip, appAsar, dir }) {
+async function assembleRuntime({ electronZip, electronVersion, appAsar, dir }) {
   await extract(electronZip, dir);
+  const zipVersion = (await readFile(join(dir, 'version'), 'utf8')).trim();
+  if (zipVersion !== electronVersion) {
+    throw new BuildError(`${electronZip} is Electron ${zipVersion}; Linear needs ${electronVersion}`);
+  }
   await rm(join(dir, 'resources', 'default_app.asar'), { force: true });
   await rename(join(dir, 'electron'), join(dir, APP_ID));
   await rename(appAsar, join(dir, 'resources', 'app.asar'));
@@ -181,7 +191,9 @@ async function allOrFirstError(tasks) {
 
 async function build(opts) {
   if (opts.appimage) await checkAppImagePrerequisites();
-  const installer = await fetchInstaller({ version: opts.version, sha512: opts.sha512, cacheDir: opts.cache });
+  const installer = opts.installer
+    ? { version: opts.version, file: opts.installer }
+    : await fetchInstaller({ version: opts.version, sha512: opts.sha512, cacheDir: opts.cache });
   const name = `linear-${installer.version}-linux-${opts.arch}`;
   const work = join(opts.out, `.${name}.partial`);
   const stage = join(work, name);
@@ -201,18 +213,19 @@ async function build(opts) {
         icon: icons[256],
         version: installer.version,
         arch: opts.arch,
+        packaged: opts.packaged,
         dir: join(work, 'asar'),
         output: appAsar,
       });
       return { icons, ...app };
     };
     const [electronZip, { icons, patches, localTerminal }] = await allOrFirstError([
-      fetchElectron({ version: electronVersion, arch: opts.arch, cacheDir: opts.cache }),
+      opts.electronZip ?? fetchElectron({ version: electronVersion, arch: opts.arch, cacheDir: opts.cache }),
       prepareApp(),
     ]);
 
     log('assembling the Linux app');
-    await assembleRuntime({ electronZip, appAsar, dir: join(stage, 'app') });
+    await assembleRuntime({ electronZip, electronVersion, appAsar, dir: join(stage, 'app') });
     await writeIntegrationFiles({ icons, dir: stage });
     const info = { linearVersion: installer.version, electronVersion, arch: opts.arch, patches, localTerminal };
     await writeFile(join(stage, 'BUILD-INFO.json'), JSON.stringify(info, null, 2) + '\n');

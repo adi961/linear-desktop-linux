@@ -53,6 +53,22 @@ Notifications, the unread badge and `linear://` links need the menu entry that
 `--integrate` adds. Without FUSE installed the AppImage still runs, but unpacks
 itself on every start; install `fuse3` to avoid that.
 
+### Arch Linux
+
+A package recipe (PKGBUILD) builds Linear as a pacman package, also on your
+machine from Linear's release:
+
+```sh
+git clone https://github.com/adi961/linear-desktop-linux
+cd linear-desktop-linux/packaging/aur
+makepkg -si
+```
+
+To update, `git pull` and run `makepkg -si` again; the recipe follows Linear's
+releases within a day. It's meant for the AUR as `linear-desktop-linux`, which
+isn't accepting new accounts right now. Remove it with
+`sudo pacman -R linear-desktop-linux`.
+
 ## Linear links
 
 Linear can open `linear.app` links you click in Slack, email or a terminal in
@@ -121,7 +137,8 @@ The sandbox needs unprivileged user namespaces, or a setuid helper.
 ## Updating
 
 Linear tells you when a new version is out. Run the install command again to
-update; downloads that haven't changed are reused.
+update; downloads that haven't changed are reused. (The Arch package is
+updated through pacman instead; see [Arch Linux](#arch-linux).)
 
 ## Build from a checkout
 
@@ -145,6 +162,7 @@ sudo ./dist/linear-<version>-linux-x64/install.sh --system
 | Linux modules packed into the app at `/linux` | `src/app/` |
 | Install script, desktop entry, AppImage launcher, link handler | `packaging/` |
 | `node-pty` for Linear's local terminal, compiled for Linux | `scripts/build-node-pty.sh` → `vendor/` |
+| Arch package: PKGBUILD template, its daily update and test on Arch | `packaging/aur/`, `scripts/aur-update.mjs`, `.github/workflows/aur.yml` |
 
 What the patches change on Linux (macOS and Windows code is untouched):
 

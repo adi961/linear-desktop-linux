@@ -1,0 +1,70 @@
+# Keeps the Arch package (packaging/aur) on Linear's latest release and this
+# project's latest builder: regenerates the PKGBUILD, builds, installs and
+# starts it in an Arch container, and commits it here only if that passed.
+# Then publishes it to the AUR, once the AUR_SSH_PRIVATE_KEY secret is set.
+# Like the canary, Linear's app is only downloaded onto the runner.
+name: aur
+
+on:
+  schedule:
+    - cron: '30 6 * * *'
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: aur
+
+jobs:
+  update:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Update the PKGBUILD
+        id: pkgbuild
+        run: echo "result=$(node scripts/aur-update.mjs)" >> "$GITHUB_OUTPUT"
+      - name: Build, install and start it on Arch
+        if: steps.pkgbuild.outputs.result == 'changed'
+        run: packaging/aur/test-in-arch.sh
+      - name: Commit it
+        if: steps.pkgbuild.outputs.result == 'changed'
+        run: |
+          version=$(sed -n 's/^pkgver=//p; s/^pkgrel=/-/p' packaging/aur/PKGBUILD | tr -d '\n')
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898299+github-actions[bot]@users.noreply.github.com'
+          git add packaging/aur/PKGBUILD packaging/aur/.SRCINFO
+          git commit -m "AUR package: $version"
+          git push origin HEAD:main
+
+      - name: Publish to the AUR
+        env:
+          AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [ -z "$AUR_KEY" ]; then
+            echo "::notice::AUR_SSH_PRIVATE_KEY is not set: not publishing to the AUR"
+            exit 0
+          fi
+          install -d -m700 ~/.ssh
+          printf '%s\n' "$AUR_KEY" | tr -d '\r' > ~/.ssh/aur && chmod 600 ~/.ssh/aur
+          # Host key pinned (fingerprint published on aur.archlinux.org).
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$PWD/packaging/aur/known_hosts"
+          git clone ssh://aur@aur.archlinux.org/linear-desktop-linux.git aur
+          cp packaging/aur/PKGBUILD packaging/aur/.SRCINFO aur/
+          cd aur
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then echo "the AUR is up to date"; exit 0; fi
+          git -c user.name=adi961 -c user.email=17130266+adi961@users.noreply.github.com \
+            commit -m "$(sed -n 's/^pkgver=//p; s/^pkgrel=/-/p' PKGBUILD | tr -d '\n')"
+          git push origin HEAD:master

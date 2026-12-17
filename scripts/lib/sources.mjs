@@ -7,6 +7,9 @@ import { open } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { FEED_URL, parseLatestYml } from '../../src/app/release-feed.js';
 import { BuildError, download, fetchText, hashFile, log } from './util.mjs';
+import { extract } from './seven-zip.mjs';
+
+export const ELECTRON_RELEASES = 'https://github.com/electron/electron/releases/download/';
 
 // Fetches `url` into `file` unless a cached copy already matches `digest`
 // ({ algorithm, encoding, value }). A cached copy that doesn't match is
@@ -46,13 +49,31 @@ export async function fetchInstaller({ version, sha512, cacheDir }) {
   return { version: wanted, file };
 }
 
-export async function fetchElectron({ version, arch, cacheDir }) {
+// The NSIS installer holds one 7z per architecture with the installed files.
+const NSIS_PAYLOADS = { x64: 'app-64.7z', arm64: 'app-arm64.7z' };
+export const ARCHES = Object.keys(NSIS_PAYLOADS);
+
+export async function extractWindowsApp(installer, arch, dir) {
+  const payload = NSIS_PAYLOADS[arch];
+  await extract(installer, dir, { files: [`$PLUGINSDIR/${payload}`] });
+  await extract(join(dir, '$PLUGINSDIR', payload), dir, { files: ['Linear.exe', 'resources/app.asar'] });
+  return { exe: join(dir, 'Linear.exe'), asar: join(dir, 'resources', 'app.asar') };
+}
+
+// Electron's published SHA-256 for the Linux zip of `version` and `arch`.
+export async function electronSha256(version, arch) {
   const name = `electron-v${version}-linux-${arch}.zip`;
-  const base = `https://github.com/electron/electron/releases/download/v${version}/`;
-  const sums = await fetchText(`${base}SHASUMS256.txt`);
+  const sums = await fetchText(`${ELECTRON_RELEASES}v${version}/SHASUMS256.txt`);
   const value = sums.match(new RegExp(`^([0-9a-f]{64}) \\*?${name.replace(/\./g, '\\.')}$`, 'm'))?.[1];
   if (!value) throw new BuildError(`${name} is not listed in Electron's SHASUMS256.txt`);
-  return fetchVerified({ url: base + name, file: join(cacheDir, name), digest: { algorithm: 'sha256', encoding: 'hex', value } });
+  return value;
+}
+
+export async function fetchElectron({ version, arch, cacheDir }) {
+  const name = `electron-v${version}-linux-${arch}.zip`;
+  const value = await electronSha256(version, arch);
+  const url = `${ELECTRON_RELEASES}v${version}/${name}`;
+  return fetchVerified({ url, file: join(cacheDir, name), digest: { algorithm: 'sha256', encoding: 'hex', value } });
 }
 
 // Linear.exe embeds Chromium's user-agent template, "Electron/<version>".
