@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -56,20 +56,23 @@ test('starts Linear with the arguments when the sandbox can work', () => {
   assert.equal(r.stdout.trim(), 'launched linear://issue/ABC-1');
 });
 
-// A copied binary, not a symlink: /proc/pid/exe is the inode's path, so a
-// symlink would point at the real sleep outside the mount and the wait
-// would not see it. Stdout goes to /dev/null so the helper cannot hold
-// AppRun's pipe open; spawnSync would otherwise wait for that EOF and the
-// test would pass even when the mount check matches nothing.
-function copiedSleep(dest) {
-  cpSync(execFileSync('sh', ['-c', 'command -v sleep']).toString().trim(), dest);
-  const helper = spawn(dest, ['30'], { stdio: 'ignore' });
+// A process running from inside the fake mount, for `seconds`: a copy of
+// the shell (resolved, as /bin/sh is often a symlink) running sleep, so the
+// copy's /proc/<pid>/exe is in the mount ("; exit 0" keeps bash from
+// exec'ing sleep in its place). Not a copy of sleep itself: on
+// some systems that's a multicall binary that goes by its file name. Output
+// goes to /dev/null so it can't hold AppRun's pipe open, which would make
+// spawnSync wait and the test pass without the mount check.
+function copiedShell(dest) {
+  cpSync(realpathSync('/bin/sh'), dest);
+  const helper = spawn(dest, ['-c', 'sleep 30; exit 0'], { stdio: 'ignore' });
   try {
     assert.equal(readlinkSync(`/proc/${helper.pid}/exe`), dest);
   } finally {
     helper.kill('SIGKILL');
   }
 }
+const lingerFor = (linger, seconds) => `"${linger}" -c 'sleep ${seconds}; exit 0'`;
 
 test('returns the app status and waits for a helper still running from the mount', () => {
   const linear = join(appDir, 'usr/lib/linear/linear');
@@ -77,11 +80,11 @@ test('returns the app status and waits for a helper still running from the mount
   assert.equal(appRun().status, 4);
 
   const linger = join(appDir, 'usr/lib/linear/linger');
-  copiedSleep(linger);
+  copiedShell(linger);
   const pidFile = join(dir, 'helper.pid');
   writeFileSync(
     linear,
-    `#!/bin/sh\n"${linger}" 0.4 >/dev/null 2>&1 &\necho $! > '${pidFile}'\necho launched\nexit 3\n`,
+    `#!/bin/sh\n${lingerFor(linger, 0.4)} >/dev/null 2>&1 &\necho $! > '${pidFile}'\necho launched\nexit 3\n`,
     { mode: 0o755 },
   );
   const started = Date.now();
@@ -95,12 +98,12 @@ test('returns the app status and waits for a helper still running from the mount
 
 test('stops waiting at the drain cap when a helper outlives it', () => {
   const linger = join(appDir, 'usr/lib/linear/linger');
-  copiedSleep(linger);
+  copiedShell(linger);
   const pidFile = join(dir, 'helper.pid');
   const linear = join(appDir, 'usr/lib/linear/linear');
   writeFileSync(
     linear,
-    `#!/bin/sh\n"${linger}" 30 >/dev/null 2>&1 &\necho $! > '${pidFile}'\necho launched\nexit 0\n`,
+    `#!/bin/sh\n${lingerFor(linger, 30)} >/dev/null 2>&1 &\necho $! > '${pidFile}'\necho launched\nexit 0\n`,
     { mode: 0o755 },
   );
   const started = Date.now();
