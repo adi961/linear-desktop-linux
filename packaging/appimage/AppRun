@@ -131,14 +131,12 @@ refresh_desktop_caches() {
     gtk-update-icon-cache -q -t -f "$data_dir/icons/hicolor" 2>/dev/null || true
 }
 
-# True while some process was started from this mount. /proc/pid/exe points at
-# that path, including chrome_crashpad_handler.
+# True while a process started from this mount (its /proc/<pid>/exe is in
+# it) is running, such as chrome_crashpad_handler.
 mount_busy() {
-  # One ls: a readlink per pid forks hundreds of times and quitting takes seconds.
-  # "--": the pattern starts with "-", and grep would otherwise parse it as flags.
+  # One ls rather than a readlink per process, which takes seconds.
   # shellcheck disable=SC2010
-  ls -ld /proc/[0-9]*/exe 2>/dev/null | grep -F -- "-> $here/" >/dev/null && return 0
-  return 1
+  ls -ld /proc/[0-9]*/exe 2>/dev/null | grep -qF -- "-> $here/"
 }
 
 case "${1:-}" in
@@ -155,41 +153,25 @@ if sandbox_blocked; then
   exit 1
 fi
 
-# chrome_crashpad_handler is still mapped from this mount for a moment after
-# Linear exits. The runtime unmounts when AppRun exits, and that SIGBUSes the
-# handler. Run Linear as a child, then wait until nothing executed from here
-# is left.
+# Linear runs as a child rather than exec'd: the AppImage runtime unmounts
+# when AppRun exits, and chrome_crashpad_handler, still running from the
+# mount for a moment after Linear exits, would then crash (SIGBUS). So wait
+# until nothing started from the mount is left, for at most about 10s.
+#
+# A TERM to AppRun is passed on. Ctrl+C and a closed terminal reach Linear
+# directly (same process group), so AppRun only keeps waiting; passing them
+# on too would make Electron skip its clean shutdown.
 child=0
 trap '[ "$child" -eq 0 ] || kill -s TERM "$child" 2>/dev/null || true' TERM
-trap '[ "$child" -eq 0 ] || kill -s INT "$child" 2>/dev/null || true' INT
-trap '[ "$child" -eq 0 ] || kill -s HUP "$child" 2>/dev/null || true' HUP
-
+trap : INT HUP
 "$app" "$@" &
 child=$!
-status=0
-while :; do
-  if wait "$child"; then
-    status=0
-    break
-  else
-    status=$?
-  fi
-  # A signal interrupts wait before the child has exited.
-  kill -0 "$child" 2>/dev/null || break
-done
+# A trapped signal ends wait early; wait again while Linear is running.
+while wait "$child"; status=$?; kill -0 "$child" 2>/dev/null; do :; done
 
-# About 100ms per try, 100 tries (about 10s). Tests set LINEAR_APPRUN_DRAIN_TICKS
-# lower. sleep's fraction is what Linux sleep(1) accepts.
-ticks=0
-case "${LINEAR_APPRUN_DRAIN_TICKS:-}" in
-  ''|*[!0-9]*) drain_ticks=100 ;;
-  *) drain_ticks=$LINEAR_APPRUN_DRAIN_TICKS ;;
-esac
-while [ "$ticks" -lt "$drain_ticks" ]; do
-  if ! mount_busy; then
-    break
-  fi
+ticks=${LINEAR_APPRUN_DRAIN_TICKS:-100} # 0.1s each; tests set fewer
+while [ "$ticks" -gt 0 ] && mount_busy; do
   sleep 0.1
-  ticks=$((ticks + 1))
+  ticks=$((ticks - 1))
 done
 exit "$status"
