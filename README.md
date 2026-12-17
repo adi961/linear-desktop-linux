@@ -82,21 +82,19 @@ links the app itself sends to the browser where they are.
 ## Notifications
 
 Linear's notifications appear as desktop notifications while the app runs,
-except while a Linear window is focused (as on macOS and Windows). Closing the
-last window hides it to the tray when a StatusNotifier host is running, so
-Linear keeps running and notifications keep arriving. Quit from the tray menu
-(**Quit Linear**); Ctrl+Q and File → Quit do the same. While something is
-unread the tray icon shows a red dot, and the tooltip and menu show the count
-("3 unread", or "Unread notifications" when Linear sends a dot rather than a
-number).
+except while a Linear window is focused (as on macOS and Windows).
+
+As on macOS, closing the window doesn't quit Linear: it keeps running, and
+notifications keep arriving. Its tray icon takes the Dock's place: click it
+to show or hide the window; its menu has **Quit Linear** (as do Ctrl+Q and
+File → Quit). While something is unread the icon shows a red dot, and the
+tooltip and menu show the count.
 
 The tray icon shows on KDE Plasma, XFCE, Cinnamon, waybar and most wlroots
-bars, and on Ubuntu's GNOME (the AppIndicator extension is enabled by
-default). Stock GNOME needs the "AppIndicator and KStatusNotifierItem Support"
-extension. Without a tray host, closing the window quits.
-
-Set `LINEAR_NO_TRAY=1`, or start Linear with `--no-tray`, to skip the tray
-and quit when the last window closes.
+bars, and on Ubuntu's GNOME. Stock GNOME needs the "AppIndicator and
+KStatusNotifierItem Support" extension. Where no icon can be shown, or if
+the tray started after Linear, closing the window quits. `LINEAR_NO_TRAY=1`
+or `--no-tray` turns the tray off, and closing then quits.
 
 Check Linear's settings (Notifications) for which kinds go to the desktop; that's
 separate from mobile.
@@ -157,13 +155,10 @@ What the patches change on Linux (macOS and Windows code is untouched):
 - **Unread badge**: the Unity LauncherEntry API, which KDE Plasma, Dash-to-Dock
   and Ubuntu Dock show, and a red dot on the tray icon where that signal isn't
   drawn (`src/app/badge.js`, `src/app/tray.js`).
-- **Window lifecycle**: closing the last window hides it when a StatusNotifier
-  host is running (`org.kde.StatusNotifierWatcher`), using Linear's macOS close
-  path. The tray icon is still shown without a host, but closing then quits,
-  because nothing could bring the window back. If `busctl`, `gdbus` and
-  `dbus-send` are all missing, closing still hides. Quit in the tray menu
-  exits; the next launch restores the window. `LINEAR_NO_TRAY=1` or `--no-tray`
-  quits when the window closes (`src/app/tray.js`).
+- **Window lifecycle**: closing the last window hides it, through Linear's
+  macOS close path, while the tray icon is shown (the StatusNotifierWatcher
+  has a host and lists the icon, asked with `gdbus`); otherwise it quits, as
+  on Windows. The window is restored next launch (`src/app/tray.js`).
 - **Second launch**: starting Linear again while it is already running
   focuses the open window instead of opening another one
   (`src/app/windows.js`).

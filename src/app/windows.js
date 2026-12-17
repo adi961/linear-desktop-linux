@@ -1,68 +1,48 @@
 'use strict';
 
-// Focus the window that is already open when Linear is started again.
+// Which Linear window to bring back, and bringing it back: for a second
+// launch (the second-instance patch) and for the tray.
 //
-// The second-instance patch calls showExisting with getLastActiveWindow().
-// That window is used when it still exists and is top-level (not an auth
-// popup). Otherwise a top-level window is chosen: destroyed windows and
-// child windows (Linear's auth popups, which have a parent) are skipped; a
-// focused window wins, then the one remember() last recorded, then a visible
-// one, then any that is left. The chosen window is restored if it was
-// minimized, then shown and focused.
-//
-// remember() is what lets a tray click bring back the window it just hid,
-// even when another window is visible. show() records the window it focused.
-// The tray also calls remember() from the browser-window-focus event.
-//
-// Returns false when nothing is left, so Linear opens a window as before.
+// Only top-level windows count: Linear's auth popups have a parent. Among
+// them a focused window wins, then the one last focused or shown (remember),
+// then a visible one, then any.
 
-let lastFocused = null;
+let remembered = null;
 
-function destroyed(win) {
-  return !win || win.isDestroyed();
-}
-
-// Auth popups are created with a parent. A relaunch should land on a
-// top-level window, not the popup that happens to be focused.
 function topLevel(win) {
-  if (destroyed(win)) return false;
-  return !(typeof win.getParentWindow === 'function' && win.getParentWindow());
+  return !!win && !win.isDestroyed() && !win.getParentWindow();
 }
 
-// A child or a destroyed window is ignored, so the previous top-level window
-// stays the one a later click should show.
 function remember(win) {
-  if (topLevel(win)) lastFocused = win;
+  if (topLevel(win)) remembered = win;
 }
 
 function preferred(windows) {
   const wins = windows.filter(topLevel);
-  const focused = wins.find((w) => w.isFocused());
-  if (focused) return focused;
-  if (wins.includes(lastFocused)) return lastFocused;
-  return wins.find((w) => w.isVisible()) ?? wins[0] ?? null;
+  return (
+    wins.find((w) => w.isFocused()) ??
+    (wins.includes(remembered) ? remembered : undefined) ??
+    wins.find((w) => w.isVisible()) ??
+    wins[0] ??
+    null
+  );
 }
 
 function show(win) {
-  if (destroyed(win)) return;
+  if (!topLevel(win)) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
   remember(win);
 }
 
-function browserWindows() {
-  return require('electron').BrowserWindow.getAllWindows();
-}
-
-// `windows` defaults to BrowserWindow.getAllWindows(), and is only read when
-// `win` is missing, destroyed, or a child window.
+// Linear starts again while running: show `win` (Linear's last active
+// window) or the preferred one. False when there is none, so Linear opens one.
 function showExisting(win, windows) {
-  const chosen =
-    !destroyed(win) && topLevel(win) ? win : preferred(windows ?? browserWindows());
+  const chosen = topLevel(win) ? win : preferred(windows ?? require('electron').BrowserWindow.getAllWindows());
   if (!chosen) return false;
   show(chosen);
   return true;
 }
 
-module.exports = { showExisting, preferred, show, topLevel, remember };
+module.exports = { showExisting, preferred, show, remember };

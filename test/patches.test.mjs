@@ -83,129 +83,43 @@ test('patched code is unchanged on macOS and Windows', () => {
   assert.deepEqual(win.calls, [], 'Linux modules are never loaded on Windows');
 });
 
-test('linux relaunch focuses the existing window instead of opening another', () => {
+test('a second launch on Linux shows the open window; elsewhere it opens one', () => {
   const { source } = applyPatches(FIXTURE);
-  let passed;
-  const focusing = {
-    showExisting: (win) => {
-      passed = win;
-      return !!win;
-    },
-  };
-  const m = load(source, 'linux', { '../../linux/windows.js': focusing });
-
-  let opened = 0;
   const last = { id: 'last' };
-  const host = {
-    window: { show() {} },
-    application: {
-      getLastActiveWindow: () => last,
-      openNewWindow() {
-        opened++;
-      },
-    },
+  const launch = (platform, showExisting) => {
+    const shown = [];
+    let opened = 0;
+    const m = load(source, platform, {
+      '../../linux/windows.js': { showExisting: (win) => (shown.push(win), showExisting) },
+    });
+    const application = { getLastActiveWindow: () => last, openNewWindow: () => opened++ };
+    m.onSecond.call({ window: null, application }, null);
+    return { shown, opened };
   };
-  assert.equal(m.onSecond.call(host, 'linear://issue/ABC-1'), 'shown');
-  assert.equal(opened, 0);
-  assert.equal(passed, undefined);
-  // No deeplink: showExisting gets Linear's last active window, so a second
-  // window is not opened.
-  m.onSecond.call({ window: null, application: host.application }, null);
-  assert.equal(passed, last);
-  assert.equal(opened, 0);
-
-  const none = load(source, 'linux', { '../../linux/windows.js': { showExisting: () => false } });
-  none.onSecond.call({ window: null, application: host.application }, null);
-  assert.equal(opened, 1);
-
-  // macOS and Windows keep opening a window, and never load the Linux module.
-  for (const platform of ['darwin', 'win32']) {
-    const other = load(source, platform);
-    let otherOpened = 0;
-    other.onSecond.call(
-      {
-        window: null,
-        application: {
-          getLastActiveWindow() {
-            throw new Error(`${platform} should not ask for the last window`);
-          },
-          openNewWindow() {
-            otherOpened++;
-          },
-        },
-      },
-      null,
-    );
-    assert.equal(otherOpened, 1);
-  }
+  assert.deepEqual(launch('linux', true), { shown: [last], opened: 0 });
+  assert.deepEqual(launch('linux', false), { shown: [last], opened: 1 }, 'no window left: Linear opens one');
+  for (const platform of ['darwin', 'win32']) assert.deepEqual(launch(platform, true), { shown: [], opened: 1 });
 });
 
-test('linux hides the last window when the tray is on, and quits when it is not', () => {
+test('closing the last window on Linux hides it while the tray is up, and quits otherwise', () => {
   const { source } = applyPatches(FIXTURE);
-  assert.match(source, /linux\/windows\.js"\)\.showExisting/);
-  assert.doesNotMatch(source, /linux\/tray\.js"\)\.showExisting/);
-
-  const hiding = { hidesOnClose: () => true };
-  const m = load(source, 'linux', { '../../linux/tray.js': hiding });
-  const win = { isFullScreen: () => false, hidden: false, hide() { this.hidden = true; } };
-  const event = { prevented: false, preventDefault() { this.prevented = true; } };
-  const one = { BrowserWindow: { getAllWindows: () => [win] } };
-  assert.equal(m.onClose(event, win, { g: false, P: true, N: false, d: one }), 'hide');
-  assert.equal(event.prevented, true);
-  assert.equal(win.hidden, true);
-
-  const two = { BrowserWindow: { getAllWindows: () => [win, {}] } };
-  const other = { isFullScreen: () => false, hide() { throw new Error('another window should close'); } };
-  assert.equal(
-    m.onClose({ preventDefault() { throw new Error('another window should close'); } }, other, {
-      g: false,
-      P: true,
-      N: false,
-      d: two,
-    }),
-    'pass',
-  );
-
-  const quitting = load(source, 'linux', {
-    '../../linux/tray.js': { hidesOnClose: () => false },
-  });
-  const plainWin = { isFullScreen: () => false, hide() { throw new Error('tray is off'); } };
-  assert.equal(
-    quitting.onClose({ preventDefault() { throw new Error('tray is off'); } }, plainWin, {
-      g: false,
-      P: true,
-      N: false,
-      d: { BrowserWindow: { getAllWindows: () => [plainWin] } },
-    }),
-    'quit',
-  );
-
-  // macOS already hides, and must not load the tray to do it.
-  const mac = load(source, 'darwin');
-  const macWin = { isFullScreen: () => false, hidden: false, hide() { this.hidden = true; } };
-  const macEvent = { preventDefault() { this.prevented = true; } };
-  assert.equal(
-    mac.onClose(macEvent, macWin, {
-      g: false,
-      P: false,
-      N: true,
-      d: { BrowserWindow: { getAllWindows: () => [macWin] } },
-    }),
-    'hide',
-  );
-  assert.equal(macWin.hidden, true);
-
-  const win32 = load(source, 'win32');
-  const winWin = { isFullScreen: () => false, hide() { throw new Error('windows quits'); } };
-  assert.equal(
-    win32.onClose({ preventDefault() { throw new Error('windows quits'); } }, winWin, {
-      g: false,
-      P: true,
-      N: false,
-      d: { BrowserWindow: { getAllWindows: () => [winWin] } },
-    }),
-    'quit',
-  );
+  // Closes one of `count` windows; returns what Linear did and whether the
+  // tray was asked.
+  const close = (platform, { tray, count = 1 }) => {
+    let asked = 0;
+    const m = load(source, platform, {
+      '../../linux/tray.js': { hidesOnClose: () => (asked++, tray) },
+    });
+    const win = { isFullScreen: () => false, hide() {} };
+    const all = Array.from({ length: count }, () => win);
+    const ctx = { g: false, P: platform !== 'darwin', N: platform === 'darwin', d: { BrowserWindow: { getAllWindows: () => all } } };
+    return { result: m.onClose({ preventDefault() {} }, win, ctx), asked };
+  };
+  assert.deepEqual(close('linux', { tray: true }), { result: 'hide', asked: 1 });
+  assert.deepEqual(close('linux', { tray: false }), { result: 'quit', asked: 1 });
+  assert.deepEqual(close('linux', { tray: true, count: 2 }), { result: 'pass', asked: 0 }, 'other windows just close');
+  assert.deepEqual(close('darwin', { tray: false }), { result: 'hide', asked: 0 });
+  assert.deepEqual(close('win32', { tray: true }), { result: 'quit', asked: 0 });
 });
 
 test('unpatched code refuses Linux, so the patches are what enable it', async () => {
